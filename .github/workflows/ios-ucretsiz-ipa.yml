@@ -53,8 +53,15 @@ jobs:
           xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build | tail -n 60
-          test ${PIPESTATUS[0]} -eq 0
+            build > build.log 2>&1 && ok=0 || ok=$?
+          tail -n 25 build.log
+          if [ "$ok" -ne 0 ]; then
+            echo "::group::Derleme hataları"
+            grep -E "error:|fatal error" build.log | sort -u | head -40 || true
+            echo "::endgroup::"
+            grep -E "error:" build.log | sort -u | head -5 | while read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
 
       - name: IPA paketle
         run: |

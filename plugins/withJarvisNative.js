@@ -1,6 +1,6 @@
 /**
  * JARVIS yerel yapılandırma eklentisi (expo prebuild sırasında çalışır).
- * iOS: Piper sesini uygulama paketine "models/piper-tr" klasörü olarak ekler.
+ * iOS: Piper sesini ios/models/piper-tr'ye kopyalar ve paket içine "models/piper-tr" olarak ekler.
  * Android:
  *  - Yüklü uygulamaları listeleyebilmek için <queries> (Android 11+ paket görünürlüğü)
  *  - OpenCL / Hexagon yerel kütüphaneleri (isteğe bağlı GPU/NPU hızlandırma)
@@ -117,8 +117,8 @@ function withPiperIosCopy(config) {
       console.warn('[jarvis] UYARI: assets/piper-tr yok; iOS sistem sesine düşer. Önce "npm run voice".');
       return cfg;
     }
-    const name = IOSConfig.XcodeUtils.getProjectName(root);
-    copyDir(path.join(root, 'assets', 'piper-tr'), path.join(cfg.modRequest.platformProjectRoot, name, 'models', 'piper-tr'));
+    // ios/models/piper-tr: Xcode referansı SOURCE_ROOT'a (ios/) göre çözülür
+    copyDir(path.join(root, 'assets', 'piper-tr'), path.join(cfg.modRequest.platformProjectRoot, 'models', 'piper-tr'));
     console.log('[jarvis] Piper Türkçe sesi iOS paketine eklendi.');
     return cfg;
   }]);
@@ -134,7 +134,8 @@ function withPiperIosResource(config) {
     const groupKey = project.findPBXGroupKey({ name }) || project.findPBXGroupKey({ path: name });
     const rel = 'models';
     if (groupKey && !project.hasFile(rel)) {
-      project.addResourceFile(rel, { lastKnownFileType: 'folder' }, groupKey);
+      // sourceTree SOURCE_ROOT: grubun kendi yolundan bağımsız olarak ios/models'ı gösterir
+      project.addResourceFile(rel, { lastKnownFileType: 'folder', sourceTree: 'SOURCE_ROOT' }, groupKey);
     }
     return cfg;
   });
