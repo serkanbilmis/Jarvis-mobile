@@ -1,6 +1,6 @@
 # JARVIS Mobile — Claude Code için proje notları
 
-- Hedef: Android (arm64-v8a) ve iOS 16+ (AlarmKit için iOS 26+), Expo SDK 57 / React Native yeni mimari, Expo Go DEĞİL (yerel modüller var).
+- Hedef: Android (arm64-v8a) ve iOS 16.4+ (AlarmKit için iOS 26+), Expo SDK 57 / React Native yeni mimari, Expo Go DEĞİL (yerel modüller var).
 - Komutlar: `npm test` (node:test + tsx), `npm run typecheck`, `npm run voice`, `npm run apk`, `npx expo run:android`.
 - Saf mantık `src/core/` altında ve React Native'e bağımlı değildir; yeni komut/ayrıştırma davranışı eklerken önce `tests/core.test.ts`'e test yazın.
 - Yerel kütüphaneler tek dosyada sarmalanır: llama.rn → `src/services/llm.ts`, whisper.rn → `stt.ts`, sherpa-onnx (Piper) → `tts.ts`. API değişikliği yalnızca bu dosyaları etkilemeli.

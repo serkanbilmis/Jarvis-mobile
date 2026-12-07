@@ -136,7 +136,7 @@ Dil modeli ve Whisper iPhone'da **Metal (GPU)** ile hızlandırılır.
 
 **iOS'taki farklar (Apple'ın izin verdikleri):**
 - **Alarm/zamanlayıcı:** iOS 26+'da **AlarmKit** ile gerçek alarm kurulur (sessiz modu ve odak modunu deler;
-  ilk seferde izin sorulur). iOS 16–18'de yerine sesli bildirim kurulur.
+  ilk seferde izin sorulur). iOS 16.4–18'de yerine sesli bildirim kurulur.
 - **Uygulama açma:** iOS yüklü uygulamaları listelemeye izin vermez; JARVIS bilinen uygulamaları URL şemasıyla
   açar (WhatsApp, Instagram, YouTube, Spotify, Telegram, Haritalar, Mesajlar, Fotoğraflar, Takvim, Müzik,
   Notlar, Kestirmeler, Chrome, Netflix…). Kamera ve Hesap Makinesi dışarıdan açılamaz. Liste

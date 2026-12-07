@@ -24,7 +24,8 @@ jobs:
       - name: Bağımlılıklar
         run: |
           npm install
-          npx expo install --fix || true
+          # Sürümler package.json'da SDK 57'ye sabit; yalnızca uyumsuzluk varsa uyar
+          npx expo install --check || echo "Uyarı: sürüm uyumsuzluğu bildirildi"
 
       - name: Birim testleri
         run: npm test
