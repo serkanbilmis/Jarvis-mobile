@@ -23,3 +23,4 @@
 | **Ücretsiz kurulum:** Sideloadly "entitlement" / "maximum App ID" hatası | IPA'yı `free-signing.mjs` adımı olan iş akışından üretin. App ID sınırında (7 günde 10) aynı uygulamayı yeniden imzalayın, silip yeni ad vermeyin. |
 | **Ücretsiz kurulum:** 7 gün sonra uygulama açılmıyor | İmza süresi doldu. Sideloadly'de aynı IPA ile yeniden kurun veya SideStore'da *Refresh* yapın; veriler korunur. |
 | **GitHub Actions:** `pod install` / sherpa XCFramework indirme hatası | İşi yeniden çalıştırın (geçici ağ hatası). Sürerse `react-native-sherpa-onnx` sürümünü sabitleyin. |
+| **iOS:** `Unrecognized generic type 'ArrayBuffer' in NativeModule spec` (Codegen) | `@dr.pogodin/react-native-fs` 2.39+ React Native 0.87 ister. Proje RN 0.86 (SDK 57) kullandığı için 2.38.1'e sabitlendi; SDK 58'e geçerken bu sabitlemeyi kaldırın. |

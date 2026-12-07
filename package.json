@@ -38,7 +38,7 @@
     "llama.rn": "latest",
     "whisper.rn": "latest",
     "react-native-sherpa-onnx": "latest",
-    "@dr.pogodin/react-native-fs": "latest",
+    "@dr.pogodin/react-native-fs": "2.38.1",
     "@fugood/react-native-audio-pcm-stream": "latest"
   },
   "devDependencies": {

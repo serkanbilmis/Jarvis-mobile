@@ -12,9 +12,9 @@ jobs:
     runs-on: macos-26        # Xcode 26: AlarmKit (iOS 26) için gerekli
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
 
@@ -37,7 +37,13 @@ jobs:
         run: node scripts/free-signing.mjs
 
       - name: iOS projesini oluştur (CocoaPods dahil)
-        run: npx expo prebuild -p ios --clean
+        run: |
+          npx expo prebuild -p ios --clean
+          # prebuild, pod install hata verse bile 0 ile çıkabiliyor: çalışma alanını doğrula
+          if ! ls -d ios/*.xcworkspace >/dev/null 2>&1; then
+            echo "::error::pod install başarısız oldu (yukarıdaki [!] satırlarına bakın)"
+            exit 1
+          fi
 
       - name: İmzasız derle
         run: |
@@ -57,7 +63,7 @@ jobs:
           zip -qry JARVIS-imzasiz.ipa Payload
           ls -lh JARVIS-imzasiz.ipa
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: JARVIS-ios-imzasiz
           path: JARVIS-imzasiz.ipa
