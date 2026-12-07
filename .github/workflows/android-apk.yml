@@ -28,7 +28,7 @@ jobs:
           cache: npm
           cache-dependency-path: package.json
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -50,6 +50,15 @@ jobs:
       - name: Release APK derle (arm64-v8a)
         working-directory: android
         run: ./gradlew assembleRelease --no-daemon -PreactNativeArchitectures=arm64-v8a
+
+      - name: Yerel JARVIS modülü APK'da mı? (yoksa uygulama açılışta kapanır)
+        run: |
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          if unzip -p "$APK" 'classes*.dex' | grep -aq 'expo/modules/jarvissystem/JarvisSystemModule'; then
+            echo "JarvisSystem modülü APK içinde."
+          else
+            echo "::error::JarvisSystem yerel modülü APK'ya eklenmemiş (autolinking)."; exit 1
+          fi
 
       - name: APK'yı adlandır
         run: |

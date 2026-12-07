@@ -1,4 +1,4 @@
-import { requireNativeModule } from 'expo-modules-core';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 import type { DeviceProfile } from '../../src/core/deviceAnalyzer';
 import type { InstalledApp } from '../../src/core/appMatcher';
 
@@ -31,4 +31,22 @@ interface JarvisSystemNative {
   openApp(packageName: string): boolean;
 }
 
-export default requireNativeModule<JarvisSystemNative>('JarvisSystem');
+const native = requireOptionalNativeModule<JarvisSystemNative>('JarvisSystem');
+
+export const isAvailable = native != null;
+
+/**
+ * Yerel modül derlemeye dahil edilmediyse uygulama açılışta kapanmasın:
+ * her çağrı anlaşılır bir hata fırlatır, arayüz bunu gösterir.
+ */
+const JarvisSystem: JarvisSystemNative =
+  native ??
+  (new Proxy({} as JarvisSystemNative, {
+    get(_t, prop) {
+      return () => {
+        throw new Error(`JarvisSystem yerel modülü bulunamadı (${String(prop)}). APK yeniden derlenmeli.`);
+      };
+    },
+  }) as JarvisSystemNative);
+
+export default JarvisSystem;

@@ -2,7 +2,7 @@
   "name": "jarvis-mobile",
   "version": "1.0.0",
   "private": true,
-  "main": "index.ts",
+  "main": "index.js",
   "description": "JARVIS — tamamen çevrimdışı çalışan Türkçe mobil yapay zekâ asistanı (Qwen 3.5 + Whisper + Piper)",
   "scripts": {
     "start": "expo start --dev-client",
@@ -17,7 +17,7 @@
   "dependencies": {
     "@dr.pogodin/react-native-fs": "*",
     "@fugood/react-native-audio-pcm-stream": "*",
-    "expo": "~58.0.0",
+    "expo": "~58.1.1",
     "expo-audio": "*",
     "expo-build-properties": "*",
     "expo-file-system": "*",
@@ -42,8 +42,16 @@
   "expo": {
     "doctor": {
       "reactNativeDirectoryCheck": {
-        "exclude": ["llama.rn", "whisper.rn", "react-native-sherpa-onnx", "@fugood/react-native-audio-pcm-stream"]
+        "exclude": [
+          "llama.rn",
+          "whisper.rn",
+          "react-native-sherpa-onnx",
+          "@fugood/react-native-audio-pcm-stream"
+        ]
       }
+    },
+    "autolinking": {
+      "nativeModulesDir": "./modules"
     }
   }
 }

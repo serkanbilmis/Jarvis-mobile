@@ -6,7 +6,7 @@ if [ -f package-lock.json ]; then
   npm ci --legacy-peer-deps
   exit 0
 fi
-npm install --legacy-peer-deps --no-audit --no-fund expo@~58.0.0
+npm install --legacy-peer-deps --no-audit --no-fund expo@~58.1.1
 # Expo SDK'ya bağlı paketler: expo install doğru sürümleri seçer
 npx expo install react react-native react-native-svg react-native-safe-area-context \
   expo-audio expo-build-properties expo-file-system expo-haptics expo-keep-awake \
