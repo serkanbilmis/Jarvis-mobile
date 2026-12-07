@@ -3,52 +3,47 @@
   "version": "1.0.0",
   "private": true,
   "main": "index.ts",
+  "description": "JARVIS — tamamen çevrimdışı çalışan Türkçe mobil yapay zekâ asistanı (Qwen 3.5 + Whisper + Piper)",
   "scripts": {
     "start": "expo start --dev-client",
     "android": "expo run:android",
-    "voice": "node scripts/fetch-voice.mjs",
-    "prebuild": "expo prebuild -p android --clean",
-    "apk": "node scripts/build-apk.mjs",
+    "prebuild": "expo prebuild --platform android --clean",
+    "apk": "expo prebuild --platform android --clean && cd android && ./gradlew assembleRelease",
+    "fetch-voice": "bash scripts/fetch-voice.sh",
+    "test": "node --import ./test/register.mjs --experimental-strip-types --no-warnings --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts",
-    "doctor": "npx expo-doctor@latest",
-    "eas-build-post-install": "node scripts/fetch-voice.mjs",
-    "ios": "expo run:ios --device --configuration Release",
-    "ios:cloud": "eas build -p ios --profile preview",
-    "ios:testflight": "eas build -p ios --profile production --auto-submit"
+    "doctor": "expo-doctor"
   },
   "dependencies": {
-    "expo": "~57.0.0",
-    "expo-audio": "~57.0.5",
-    "expo-build-properties": "~57.0.24",
-    "expo-document-picker": "~57.0.3",
-    "expo-file-system": "~57.0.7",
-    "expo-modules-core": "~57.0.26",
-    "expo-notifications": "~57.0.26",
-    "expo-speech": "~57.0.3",
-    "expo-splash-screen": "~57.0.12",
-    "expo-sqlite": "~57.0.7",
-    "expo-status-bar": "~57.0.1",
-    "react": "19.2.3",
-    "react-native": "0.86.3",
-    "react-native-reanimated": "4.5.1",
-    "react-native-worklets": "0.10.1",
-    "react-native-safe-area-context": "~5.7.0",
-    "react-native-svg": "15.15.4",
-    "llama.rn": "latest",
-    "whisper.rn": "latest",
-    "react-native-sherpa-onnx": "latest",
-    "@dr.pogodin/react-native-fs": "2.38.1",
-    "@fugood/react-native-audio-pcm-stream": "latest"
+    "@dr.pogodin/react-native-fs": "*",
+    "@fugood/react-native-audio-pcm-stream": "*",
+    "expo": "~58.0.0",
+    "expo-audio": "*",
+    "expo-build-properties": "*",
+    "expo-file-system": "*",
+    "expo-haptics": "*",
+    "expo-keep-awake": "*",
+    "expo-notifications": "*",
+    "expo-speech": "*",
+    "expo-sqlite": "*",
+    "expo-status-bar": "*",
+    "llama.rn": "*",
+    "react": "*",
+    "react-native": "*",
+    "react-native-safe-area-context": "*",
+    "react-native-sherpa-onnx": "*",
+    "react-native-svg": "*",
+    "whisper.rn": "*"
   },
   "devDependencies": {
-    "@types/react": "~19.2.4",
-    "tsx": "^4.19.0",
-    "typescript": "~6.0.3"
+    "@types/react": "*",
+    "typescript": "*"
   },
   "expo": {
-    "autolinking": {
-      "nativeModulesDir": "./modules"
+    "doctor": {
+      "reactNativeDirectoryCheck": {
+        "exclude": ["llama.rn", "whisper.rn", "react-native-sherpa-onnx", "@fugood/react-native-audio-pcm-stream"]
+      }
     }
   }
 }

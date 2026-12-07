@@ -1,149 +1,184 @@
 /**
- * Ayrıştırılmış komutları (Intent) işletim sistemi eylemlerine dönüştürür ve
- * sesli okunacak kısa yanıtı döndürür.
+ * Ayrıştırılan komutları (Intent) gerçekleştirir ve JARVIS'in söyleyeceği yanıtı üretir.
+ * Tüm işlemler işletim sisteminin standart izinleri ile yapılır.
  */
-import { JarvisSystem, isAvailable, isIOS } from '../../modules/jarvis-system';
-import { formatClock, formatDuration, type Intent } from '../core/intentParser';
-import { matchApp } from '../core/appMatcher';
-import { turkishDate, turkishTime } from '../core/prompt';
+import * as Notifications from 'expo-notifications';
+import JarvisSystem, { type LiveStats } from '../../modules/jarvis-system';
+import { matchApp, type InstalledApp } from '../core/appMatcher';
+import type { Intent, SystemTopic } from '../core/intentParser';
+import { formatDateTr, formatTimeTr, formatWhenTr } from '../core/prompt';
+import { getState } from '../state/store';
 import * as db from './db';
-import { scheduleReminder, setupNotifications, ensureExactAlarms } from './notifications';
-import { describeSystem, launchableApps } from './system';
-import { stopSpeaking } from './tts';
 
-function relDay(d: Date, now: Date): string {
-  const a = new Date(now); a.setHours(0, 0, 0, 0);
-  const b = new Date(d); b.setHours(0, 0, 0, 0);
-  const diff = Math.round((b.getTime() - a.getTime()) / 86400000);
-  return diff === 0 ? 'bugün' : diff === 1 ? 'yarın' : turkishDate(d);
+export interface ActionResult {
+  reply: string;
+  /** Sohbet balonunda gösterilecek kısa eylem etiketi */
+  badge?: string;
 }
 
-const PANEL_TR: Record<string, string> = {
-  wifi: 'Wi-Fi', bluetooth: 'Bluetooth', display: 'Ekran', sound: 'Ses', battery: 'Pil', location: 'Konum', general: 'Genel',
-};
+const CHANNEL = 'jarvis-reminders';
+let appsCache: { at: number; apps: InstalledApp[] } | null = null;
 
-/** Alarm/zamanlayıcı kurulamadığında (iOS 26 öncesi veya izin yok) yerel bildirimle yedekle */
-async function notificationFallback(at: Date, text: string): Promise<boolean> {
-  if (!(await setupNotifications())) return false;
-  await scheduleReminder(text, at);
-  await db.addReminder(text, at.getTime(), null);
-  return true;
+export async function initNotifications(): Promise<void> {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    }),
+  });
+  await Notifications.setNotificationChannelAsync(CHANNEL, {
+    name: 'JARVIS Hatırlatıcıları',
+    importance: Notifications.AndroidImportance.HIGH,
+    vibrationPattern: [0, 250, 150, 250],
+    lightColor: '#00E5FF',
+  });
 }
 
-function nextOccurrence(h: number, m: number, now: Date): Date {
-  const d = new Date(now);
-  d.setSeconds(0, 0);
-  d.setHours(h, m);
-  if (d.getTime() <= now.getTime()) d.setDate(d.getDate() + 1);
-  return d;
+async function ensureNotificationPermission(): Promise<boolean> {
+  const cur = await Notifications.getPermissionsAsync();
+  if (cur.granted) return true;
+  const req = await Notifications.requestPermissionsAsync();
+  return req.granted;
 }
 
-export async function executeIntent(intent: Intent, now: Date = new Date()): Promise<string> {
-  const need = async (fn: () => Promise<boolean>, ok: string, fail: string) => {
-    if (!isAvailable) return 'Bu işlem için uygulamanın telefon derlemesi gerekiyor efendim.';
-    try { return (await fn()) ? ok : fail; } catch { return fail; }
-  };
+export async function getApps(): Promise<InstalledApp[]> {
+  if (appsCache && Date.now() - appsCache.at < 5 * 60_000) return appsCache.apps;
+  const apps = await JarvisSystem.listLaunchableApps();
+  appsCache = { at: Date.now(), apps };
+  return apps;
+}
 
-  switch (intent.kind) {
+const gb = (b: number) => (b / 1024 ** 3).toFixed(1).replace('.', ',');
+
+const THERMAL = ['normal', 'hafif ılık', 'ılık', 'sıcak', 'çok sıcak', 'kritik', 'kapanma eşiğinde'];
+
+export function describeSystem(topic: SystemTopic, s: LiveStats): string {
+  const ramUsed = s.totalRamBytes - s.availRamBytes;
+  const ramPct = Math.round((ramUsed / s.totalRamBytes) * 100);
+  const storagePct = Math.round(((s.totalStorageBytes - s.freeStorageBytes) / s.totalStorageBytes) * 100);
+  const battery =
+    s.batteryPercent >= 0
+      ? `Pil yüzde ${s.batteryPercent}${s.charging ? ', şarj oluyor' : ''}${s.powerSave ? ', güç tasarrufu açık' : ''}.`
+      : 'Pil bilgisi okunamadı.';
+  const thermal = s.thermalStatus >= 0 ? THERMAL[s.thermalStatus] ?? 'bilinmiyor' : 'normal';
+  const freqs = s.cpuFreqsMhz.filter((f) => f > 0);
+  const maxFreq = freqs.length ? Math.max(...freqs) : 0;
+  const llm = getState().llmStats;
+
+  switch (topic) {
+    case 'pil':
+      return battery;
+    case 'bellek':
+      return `Bellek kullanımı yüzde ${ramPct}. ${gb(s.availRamBytes)} gigabayt boş, toplam ${gb(s.totalRamBytes)} gigabayt.`;
+    case 'depolama':
+      return `Depolama yüzde ${storagePct} dolu, ${gb(s.freeStorageBytes)} gigabayt boş alan var.`;
+    case 'sicaklik':
+      return `Pil sıcaklığı ${Math.round(s.batteryTempC)} derece, termal durum ${thermal}.`;
+    case 'islemci':
+      return `İşlemci ${s.cpuFreqsMhz.length} çekirdek${maxFreq ? `, en hızlı çekirdek şu an ${(maxFreq / 1000).toFixed(1).replace('.', ',')} gigahertz` : ''}. Benim işlemci payım yüzde ${Math.round(s.appCpuPercent)}.`;
+    case 'model': {
+      const id = getState().activeLlmId ?? 'yüklenmedi';
+      return llm
+        ? `Aktif model ${id}, ${llm.device} üzerinde saniyede yaklaşık ${llm.tokensPerSec.toFixed(1).replace('.', ',')} token üretiyor.`
+        : `Aktif model: ${id}.`;
+    }
+    default:
+      return `Tüm sistemler çevrimiçi. ${battery} Bellek yüzde ${ramPct} dolu, depolamada ${gb(s.freeStorageBytes)} gigabayt boş. Termal durum ${thermal}.`;
+  }
+}
+
+export async function executeIntent(intent: Intent, now: Date = new Date()): Promise<ActionResult | null> {
+  switch (intent.type) {
+    case 'time':
+      return { reply: `Saat ${formatTimeTr(now)}.` };
+    case 'date':
+      return { reply: `Bugün ${formatDateTr(now)}.` };
+
     case 'alarm': {
-      const clock = formatClock(intent.hour, intent.minute);
-      if (isAvailable && (await JarvisSystem.setAlarm(intent.hour, intent.minute, intent.label, true).catch(() => false))) {
-        return `Alarm saat ${clock} için kuruldu efendim.`;
-      }
-      if (isIOS && (await notificationFallback(nextOccurrence(intent.hour, intent.minute, now), `Alarm: ${clock}`))) {
-        return `Saat ${clock} için sesli bildirim kurdum. Gerçek alarm için iOS 26 ve alarm izni gerekir.`;
-      }
-      return 'Saat uygulamasına ulaşamadım; alarm kurulamadı.';
+      const ok = JarvisSystem.setAlarm(intent.hour, intent.minute, intent.label ?? 'JARVIS', true);
+      const hhmm = `${String(intent.hour).padStart(2, '0')}:${String(intent.minute).padStart(2, '0')}`;
+      return ok
+        ? { reply: `Alarm ${hhmm} için kuruldu efendim.`, badge: `⏰ ALARM ${hhmm}` }
+        : { reply: 'Saat uygulamasına ulaşamadım; alarmı kuramadım.' };
     }
 
     case 'timer': {
-      const dur = formatDuration(intent.seconds);
-      if (isAvailable && (await JarvisSystem.setTimer(intent.seconds, intent.label, true).catch(() => false))) {
-        return `${dur} zamanlayıcı başlatıldı.`;
-      }
-      if (isIOS && (await notificationFallback(new Date(now.getTime() + intent.seconds * 1000), `${dur} doldu`))) {
-        return `${dur} sonra bildirimle haber vereceğim.`;
-      }
-      return 'Zamanlayıcıyı başlatamadım.';
+      const ok = JarvisSystem.setTimer(intent.seconds, intent.label ?? 'JARVIS', true);
+      const mins = Math.floor(intent.seconds / 60);
+      const secs = intent.seconds % 60;
+      const human = [mins ? `${mins} dakika` : '', secs ? `${secs} saniye` : ''].filter(Boolean).join(' ');
+      return ok
+        ? { reply: `${human} zamanlayıcı başladı.`, badge: `⏱ ${human.toUpperCase()}` }
+        : { reply: 'Zamanlayıcıyı başlatamadım.' };
     }
 
     case 'reminder': {
-      const granted = await setupNotifications();
-      if (!granted) return 'Hatırlatıcı için bildirim iznine ihtiyacım var efendim. Lütfen izin verin.';
-      ensureExactAlarms();
-      const nid = await scheduleReminder(intent.text, intent.at);
-      await db.addReminder(intent.text, intent.at.getTime(), nid);
-      return `Tamamdır. "${intent.text}" konusunu ${relDay(intent.at, now)}, saat ${turkishTime(intent.at)} olduğunda hatırlatacağım.`;
+      if (intent.at.getTime() <= now.getTime() + 5000) return { reply: 'Bu zaman geçmişte kalıyor, lütfen ileri bir zaman söyleyin.' };
+      const allowed = await ensureNotificationPermission();
+      let notificationId: string | null = null;
+      if (allowed) {
+        notificationId = await Notifications.scheduleNotificationAsync({
+          content: { title: 'JARVIS · Hatırlatma', body: intent.text, sound: true, data: { kind: 'reminder' } },
+          trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: intent.at, channelId: CHANNEL },
+        });
+      }
+      await db.addReminder(intent.text, intent.at.getTime(), notificationId);
+      const when = formatWhenTr(intent.at, now);
+      return {
+        reply: allowed
+          ? `Tamam, ${when} için hatırlatacağım: ${intent.text}.`
+          : `Hatırlatıcıyı kaydettim ama bildirim izni olmadığı için uyarı gösteremeyeceğim.`,
+        badge: `🔔 ${when.toUpperCase()}`,
+      };
     }
 
     case 'reminder_list': {
-      const list = await db.upcomingReminders();
-      if (!list.length) return 'Bekleyen hatırlatıcınız yok efendim.';
-      const items = list.slice(0, 5).map((r) => `${relDay(new Date(r.at), now)} ${turkishTime(new Date(r.at))}: ${r.text}`);
-      return `${list.length} hatırlatıcınız var. ${items.join('. ')}.`;
+      const rows = await db.upcomingReminders();
+      if (!rows.length) return { reply: 'Bekleyen hatırlatıcınız yok.' };
+      const list = rows.slice(0, 5).map((r) => `${formatWhenTr(new Date(r.at), now)}: ${r.text}`);
+      return { reply: `${rows.length} hatırlatıcınız var. ${list.join('. ')}.` };
     }
 
     case 'note_add':
       await db.addNote(intent.text);
-      return 'Not alındı efendim.';
+      return { reply: 'Not alındı.', badge: '📝 NOT' };
 
     case 'note_list': {
-      const notes = await db.listNotes(5);
-      if (!notes.length) return 'Henüz kayıtlı notunuz yok.';
-      return `Son notlarınız: ${notes.map((n, i) => `${i + 1}. ${n.content}`).join('. ')}.`;
+      const notes = await db.listNotes();
+      if (!notes.length) return { reply: 'Henüz notunuz yok.' };
+      const last = notes.slice(0, 5).map((n, i) => `${i + 1}. ${n.text}`);
+      return { reply: `${notes.length} notunuz var. Son notlar: ${last.join('. ')}.` };
     }
 
     case 'open_app': {
-      if (isIOS && /^(kamera|camera|hesap makine|hesap makinesi|saat)$/.test(intent.query)) {
-        return 'iOS, bu sistem uygulamasının başka bir uygulama tarafından açılmasına izin vermiyor efendim.';
-      }
-      const apps = await launchableApps();
-      const m = matchApp(intent.query, apps);
-      if (!m) return `"${intent.query}" adında ${isIOS ? 'açabileceğim ' : ''}bir uygulama bulamadım efendim.`;
-      return need(() => JarvisSystem.openApp(m.app.packageName), `${m.app.label} açılıyor.`, `${m.app.label} açılamadı.`);
+      const apps = await getApps();
+      const app = matchApp(intent.name, apps);
+      if (!app) return { reply: `"${intent.name}" adında bir uygulama bulamadım.` };
+      const ok = JarvisSystem.openApp(app.packageName);
+      return ok ? { reply: `${app.label} açılıyor.`, badge: `↗ ${app.label.toUpperCase()}` } : { reply: `${app.label} açılamadı.` };
     }
 
-    case 'open_settings':
-      if (isIOS) {
-        await JarvisSystem.openSettings('app').catch(() => false);
-        return intent.panel === 'general'
-          ? 'Ayarlar açılıyor.'
-          : `iOS, ${PANEL_TR[intent.panel]} ayarlarını doğrudan açmaya izin vermiyor; JARVIS ayarlarını açtım. ${PANEL_TR[intent.panel]} için Denetim Merkezi'ni kullanabilirsiniz.`;
-      }
-      return need(
-        () => JarvisSystem.openSettings(intent.panel),
-        `${PANEL_TR[intent.panel]} ayarları açılıyor.`,
-        'Ayarlar ekranını açamadım.',
-      );
-
-    case 'flashlight':
-      return need(
-        () => JarvisSystem.setTorch(intent.on),
-        intent.on ? 'Fener açıldı.' : 'Fener kapatıldı.',
-        'Feneri kontrol edemedim; kamera başka bir uygulama tarafından kullanılıyor olabilir.',
-      );
-
-    case 'system':
-      return describeSystem(intent.aspect);
-
-    case 'memory_save':
-      await db.saveFact(intent.fact);
-      return 'Bunu hafızama kaydettim efendim.';
-
-    case 'memory_list': {
-      const facts = await db.listFacts(8);
-      if (!facts.length) return 'Henüz sizin hakkınızda kaydettiğim bir bilgi yok.';
-      return `Hatırladıklarım: ${facts.map((f) => f.content).join('. ')}.`;
+    case 'system': {
+      const stats = JarvisSystem.getLiveStats();
+      return { reply: describeSystem(intent.topic, stats), badge: '◉ SİSTEM' };
     }
 
-    case 'time':
-      return `Saat ${turkishTime(now)}.`;
+    case 'remember':
+      await db.addMemory(intent.fact);
+      return { reply: 'Bunu hafızama kaydettim.', badge: '🧠 HAFIZA' };
 
-    case 'date':
-      return `Bugün ${turkishDate(now)}.`;
+    case 'forget_chat':
+      await db.clearMessages();
+      return { reply: 'Konuşma geçmişini temizledim. Kalıcı hafızadaki bilgiler duruyor.' };
 
-    case 'stop':
-      stopSpeaking();
-      return '';
+    default:
+      return null;
   }
+}
+
+export async function cancelReminder(id: number): Promise<void> {
+  const row = await db.deleteReminder(id);
+  if (row?.notification_id) await Notifications.cancelScheduledNotificationAsync(row.notification_id).catch(() => {});
 }

@@ -1,116 +1,101 @@
-import React, { useEffect } from 'react';
-import { Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import * as SplashScreen from 'expo-splash-screen';
-import { boot } from './src/services/assistant';
-import { setState, shallow, useStore, type AppState } from './src/state/store';
-import CoreScreen from './src/ui/screens/CoreScreen';
-import SystemScreen from './src/ui/screens/SystemScreen';
-import VaultScreen from './src/ui/screens/VaultScreen';
-import SetupScreen from './src/ui/screens/SetupScreen';
-import ArcReactor from './src/ui/components/ArcReactor';
-import { GridBackground, HudButton } from './src/ui/components/Hud';
-import { C, MONO } from './src/ui/theme';
+import Svg, { Defs, Line, RadialGradient, Rect, Stop } from 'react-native-svg';
+import HudScreen from './src/ui/screens/HudScreen';
+import PanelScreen from './src/ui/screens/PanelScreen';
+import MemoryScreen from './src/ui/screens/MemoryScreen';
+import ModelsScreen from './src/ui/screens/ModelsScreen';
+import { boot, startLiveStats } from './src/services/assistant';
+import { useStore } from './src/state/store';
+import { C, FONT } from './src/ui/theme';
 
-SplashScreen.preventAutoHideAsync().catch(() => undefined);
-
-const TABS: { key: AppState['tab']; label: string; glyph: string }[] = [
-  { key: 'core', label: 'ÇEKİRDEK', glyph: '◉' },
-  { key: 'system', label: 'SİSTEM', glyph: '▤' },
-  { key: 'vault', label: 'ARŞİV', glyph: '◈' },
-  { key: 'setup', label: 'KURULUM', glyph: '⚙' },
+type Tab = 'hud' | 'panel' | 'memory' | 'models';
+const TABS: { key: Tab; label: string; icon: string }[] = [
+  { key: 'hud', label: 'JARVIS', icon: '◎' },
+  { key: 'panel', label: 'PANEL', icon: '▤' },
+  { key: 'memory', label: 'HAFIZA', icon: '◈' },
+  { key: 'models', label: 'ÇEKİRDEK', icon: '⬡' },
 ];
 
-function TabBar() {
-  const tab = useStore((s) => s.tab);
+function Backdrop() {
+  const lines = Array.from({ length: 14 }, (_, i) => i);
   return (
-    <View style={styles.tabs}>
-      {TABS.map((t) => {
-        const on = t.key === tab;
-        return (
-          <Pressable key={t.key} style={styles.tab} onPress={() => setState({ tab: t.key })}
-            accessibilityRole="tab" accessibilityState={{ selected: on }}>
-            <Text style={[styles.glyph, { color: on ? C.cyan : C.textDim }]}>{t.glyph}</Text>
-            <Text style={[styles.tabLabel, { color: on ? C.cyan : C.textDim }]}>{t.label}</Text>
-            {on ? <View style={styles.tabLine} /> : null}
-          </Pressable>
-        );
-      })}
-    </View>
+    <Svg style={StyleSheet.absoluteFill} width="100%" height="100%">
+      <Defs>
+        <RadialGradient id="bg" cx="50%" cy="30%" r="80%">
+          <Stop offset="0%" stopColor="#06233A" stopOpacity={1} />
+          <Stop offset="100%" stopColor={C.bg} stopOpacity={1} />
+        </RadialGradient>
+      </Defs>
+      <Rect x="0" y="0" width="100%" height="100%" fill="url(#bg)" />
+      {lines.map((i) => (
+        <Line key={`h${i}`} x1="0" x2="100%" y1={`${(i + 1) * 7}%`} y2={`${(i + 1) * 7}%`} stroke={C.cyan} strokeOpacity={0.035} />
+      ))}
+      {lines.slice(0, 8).map((i) => (
+        <Line key={`v${i}`} y1="0" y2="100%" x1={`${(i + 1) * 12}%`} x2={`${(i + 1) * 12}%`} stroke={C.cyan} strokeOpacity={0.035} />
+      ))}
+    </Svg>
   );
-}
-
-function BootOverlay() {
-  const { phase, detail } = useStore((s) => ({ phase: s.phase, detail: s.phaseDetail }), shallow);
-  if (phase !== 'boot' && phase !== 'loading' && phase !== 'error') return null;
-  return (
-    <View style={styles.overlay}>
-      <ArcReactor size={220} activity={phase === 'error' ? 'idle' : 'thinking'} />
-      <Text style={styles.bootTitle}>J.A.R.V.I.S</Text>
-      <Text style={[styles.bootDetail, phase === 'error' && { color: C.red }]}>{detail}</Text>
-      {phase === 'error' ? (
-        <View style={{ flexDirection: 'row', gap: 10, marginTop: 16 }}>
-          <HudButton label="TEKRAR DENE" onPress={() => { void boot(); }} />
-          <HudButton label="KURULUM" color={C.amber} onPress={() => setState({ phase: 'setup', tab: 'setup' })} />
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
-function Toast() {
-  const t = useStore((s) => s.toast);
-  if (!t) return null;
-  return <View style={styles.toast} pointerEvents="none"><Text style={styles.toastText}>{t}</Text></View>;
-}
-
-function Screens() {
-  const tab = useStore((s) => s.tab);
-  switch (tab) {
-    case 'system': return <SystemScreen />;
-    case 'vault': return <VaultScreen />;
-    case 'setup': return <SetupScreen />;
-    default: return <CoreScreen />;
-  }
 }
 
 export default function App() {
+  const [tab, setTab] = useState<Tab>('hud');
+  const status = useStore((s) => s.status);
+
   useEffect(() => {
-    SplashScreen.hideAsync().catch(() => undefined);
     void boot();
   }, []);
 
+  // Kurulum gerekiyorsa çekirdek sekmesine yönlendir
+  useEffect(() => {
+    if (status === 'needs_setup') setTab('models');
+  }, [status]);
+
+  // Panel açıkken telemetri 1 sn, diğer ekranlarda 3 sn aralıkla (pil dostu)
+  useEffect(() => startLiveStats(tab === 'panel' ? 1000 : 3000), [tab]);
+
   return (
     <SafeAreaProvider>
-        <StatusBar barStyle="light-content" backgroundColor={C.bg} />
-        <View style={styles.root}>
-          <GridBackground />
-          <SafeAreaView style={{ flex: 1 }} edges={['top', 'bottom']}>
-            <View style={{ flex: 1 }}><Screens /></View>
-            <TabBar />
-          </SafeAreaView>
-          <BootOverlay />
-          <Toast />
-        </View>
+      <View style={{ flex: 1, backgroundColor: C.bg }}>
+        <Backdrop />
+        <StatusBar style="light" />
+        <SafeAreaView style={{ flex: 1 }} edges={['top', 'bottom']}>
+          <View style={{ flex: 1 }}>
+            {tab === 'hud' && <HudScreen />}
+            {tab === 'panel' && <PanelScreen />}
+            {tab === 'memory' && <MemoryScreen />}
+            {tab === 'models' && <ModelsScreen />}
+          </View>
+          <View style={styles.tabBar}>
+            {TABS.map((t) => {
+              const active = t.key === tab;
+              return (
+                <Pressable key={t.key} style={styles.tab} onPress={() => setTab(t.key)}>
+                  <Text style={[styles.tabIcon, active && styles.active]}>{t.icon}</Text>
+                  <Text style={[styles.tabLabel, active && styles.active]}>{t.label}</Text>
+                  {active ? <View style={styles.indicator} /> : null}
+                </Pressable>
+              );
+            })}
+          </View>
+        </SafeAreaView>
+      </View>
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: C.bg },
-  tabs: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: C.panelBorder, backgroundColor: 'rgba(2,10,18,0.95)' },
+  tabBar: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: C.panelBorder,
+    backgroundColor: 'rgba(2,6,12,0.92)',
+  },
   tab: { flex: 1, alignItems: 'center', paddingVertical: 8 },
-  glyph: { fontSize: 18 },
-  tabLabel: { fontFamily: MONO, fontSize: 9, letterSpacing: 2, marginTop: 2 },
-  tabLine: { position: 'absolute', top: 0, height: 2, width: '60%', backgroundColor: C.cyan },
-  overlay: {
-    ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(2,6,13,0.96)', alignItems: 'center', justifyContent: 'center', padding: 24,
-  },
-  bootTitle: { fontFamily: MONO, color: C.cyan, fontSize: 26, letterSpacing: 10, marginTop: 20, fontWeight: '700' },
-  bootDetail: { fontFamily: MONO, color: C.textDim, fontSize: 12, marginTop: 10, textAlign: 'center' },
-  toast: {
-    position: 'absolute', bottom: 90, alignSelf: 'center', borderWidth: 1, borderColor: C.cyan,
-    backgroundColor: 'rgba(0,20,30,0.95)', paddingHorizontal: 16, paddingVertical: 10, maxWidth: '86%',
-  },
-  toastText: { fontFamily: MONO, color: C.text, fontSize: 12, textAlign: 'center' },
+  tabIcon: { color: C.textDim, fontSize: 18 },
+  tabLabel: { color: C.textDim, fontFamily: FONT, fontSize: 9, letterSpacing: 2, marginTop: 2 },
+  active: { color: C.cyan },
+  indicator: { position: 'absolute', top: 0, height: 2, width: '50%', backgroundColor: C.cyan },
 });

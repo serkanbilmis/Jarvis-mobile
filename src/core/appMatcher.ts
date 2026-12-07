@@ -1,74 +1,85 @@
-/** Söylenen uygulama adını yüklü uygulamalarla eşleştirir */
-import { levenshtein, matchKey } from './turkish';
+/** Konuşmadaki uygulama adını ("vatsap", "kamerayı", "ayarlar") yüklü uygulamalarla eşleştirir. */
+import { fold, levenshtein } from './turkishText';
 
-export interface AppInfo {
+export interface InstalledApp {
   label: string;
   packageName: string;
 }
 
-/** Türkçe takma adlar → olası etiket/paket anahtar sözcükleri */
+/** Türkçe/İngilizce takma adlar → etiket veya paket adında aranacak anahtarlar. */
 const ALIASES: Record<string, string[]> = {
   kamera: ['camera', 'kamera'],
-  galeri: ['gallery', 'galeri', 'photos', 'fotograflar', 'google photos'],
-  fotograflar: ['photos', 'gallery', 'galeri'],
   ayarlar: ['settings', 'ayarlar'],
-  takvim: ['calendar', 'takvim'],
-  'hesap makinesi': ['calculator', 'hesap makinesi'],
-  saat: ['clock', 'saat', 'deskclock'],
-  harita: ['maps', 'haritalar', 'harita'],
-  haritalar: ['maps', 'haritalar'],
-  muzik: ['music', 'muzik', 'spotify', 'youtube music'],
-  telefon: ['phone', 'dialer', 'telefon'],
+  ayar: ['settings', 'ayarlar'],
+  mesajlar: ['messages', 'messaging', 'mesajlar', 'mms'],
+  mesaj: ['messages', 'messaging', 'mesajlar'],
+  telefon: ['dialer', 'phone', 'telefon', 'contacts'],
   rehber: ['contacts', 'kisiler', 'rehber'],
   kisiler: ['contacts', 'kisiler'],
-  mesajlar: ['messages', 'mesajlar', 'messaging', 'mms'],
-  mesaj: ['messages', 'mesajlar'],
-  tarayici: ['chrome', 'browser', 'internet', 'firefox', 'tarayici'],
+  galeri: ['gallery', 'photos', 'galeri', 'fotograflar'],
+  fotograflar: ['photos', 'gallery', 'fotograflar'],
+  hesapmakinesi: ['calculator', 'hesapmakinesi'],
+  saat: ['deskclock', 'clock', 'saat'],
+  takvim: ['calendar', 'takvim'],
+  harita: ['maps', 'haritalar'],
+  haritalar: ['maps', 'haritalar'],
+  tarayici: ['chrome', 'browser', 'internet', 'firefox'],
   internet: ['chrome', 'browser', 'internet'],
-  posta: ['gmail', 'email', 'mail', 'e-posta'],
-  'e posta': ['gmail', 'email', 'mail'],
-  magaza: ['play store', 'play magaza', 'vending'],
-  'play store': ['play store', 'play magaza', 'vending'],
-  dosyalar: ['files', 'dosyalar', 'my files', 'dosyalarim'],
-  notlar: ['notes', 'notlar', 'keep', 'samsung notes'],
-  youtube: ['youtube'],
-  whatsapp: ['whatsapp'],
+  muzik: ['music', 'muzik', 'spotify'],
+  eposta: ['gmail', 'email', 'mail', 'outlook'],
+  mail: ['gmail', 'email', 'mail'],
   vatsap: ['whatsapp'],
+  vatsapp: ['whatsapp'],
   instagram: ['instagram'],
   insta: ['instagram'],
-  twitter: ['x', 'twitter'],
-  x: ['x', 'twitter'],
+  youtube: ['youtube'],
+  yutup: ['youtube'],
+  dosyalar: ['files', 'documentsui', 'myfiles', 'dosyalar'],
+  playstore: ['vending', 'playstore', 'googleplay'],
+  magaza: ['vending', 'playstore'],
+  notlar: ['notes', 'keep', 'notlar'],
+  fener: ['flashlight', 'torch', 'fener'],
 };
 
-export interface AppMatch {
-  app: AppInfo;
-  score: number;
+/** Türkçe belirtme/yönelme eklerini olası kök adaylarına dönüştürür: "kamerayı" → ["kamerayi","kamera"]. */
+export function stemCandidates(name: string): string[] {
+  const f = fold(name);
+  const out = new Set<string>([f]);
+  const suffixes = ['uygulamasini', 'uygulamasi', 'yi', 'yu', 'ni', 'nu', 'i', 'u', 'ya', 'ye', 'a', 'e'];
+  for (const s of suffixes) {
+    if (f.endsWith(s) && f.length - s.length >= 2) out.add(f.slice(0, -s.length));
+  }
+  return [...out];
 }
 
-function scoreName(q: string, label: string, pkg: string): number {
-  const l = matchKey(label);
-  const p = pkg.toLowerCase();
-  if (l === q) return 1;
-  if (l.startsWith(q) || q.startsWith(l)) return 0.92;
-  if (l.split(' ').includes(q)) return 0.9;
-  if (p.split('.').includes(q.replace(/ /g, ''))) return 0.88;
-  if (l.includes(q)) return 0.8;
-  if (p.includes(q.replace(/ /g, ''))) return 0.75;
-  const d = levenshtein(q, l);
-  const sim = 1 - d / Math.max(q.length, l.length);
-  return sim >= 0.7 ? sim * 0.85 : 0;
+function score(cand: string, app: InstalledApp): number {
+  const label = fold(app.label);
+  const pkg = app.packageName.toLowerCase().replace(/[^a-z0-9.]/g, '');
+  const pkgParts = pkg.split('.');
+  const keys = ALIASES[cand] ?? [cand];
+  let best = 0;
+  for (const key of keys) {
+    if (!key) continue;
+    if (label === key) best = Math.max(best, 100);
+    else if (label.startsWith(key) || key.startsWith(label)) best = Math.max(best, label.length >= 3 ? 80 : 0);
+    else if (label.includes(key)) best = Math.max(best, 70);
+    if (pkgParts.includes(key)) best = Math.max(best, 75);
+    else if (pkg.includes(key) && key.length >= 4) best = Math.max(best, 55);
+    const d = levenshtein(label, key);
+    const tol = key.length >= 7 ? 2 : key.length >= 4 ? 1 : 0;
+    if (d <= tol) best = Math.max(best, 85 - d * 10);
+  }
+  return best;
 }
 
-export function matchApp(query: string, apps: AppInfo[]): AppMatch | null {
-  const q = matchKey(query).replace(/\b(uygulamasi|uygulama|app)\b/g, '').trim();
-  if (!q) return null;
-  const candidates = [q, ...(ALIASES[q] ?? []).map(matchKey)];
-  let best: AppMatch | null = null;
+export function matchApp(spoken: string, apps: InstalledApp[]): InstalledApp | null {
+  const cands = stemCandidates(spoken);
+  let best: { app: InstalledApp; s: number } | null = null;
   for (const app of apps) {
-    for (const c of candidates) {
-      const s = scoreName(c, app.label, app.packageName) * (c === q ? 1 : 0.97);
-      if (!best || s > best.score) best = { app, score: s };
+    for (const c of cands) {
+      const s = score(c, app);
+      if (s > 0 && (!best || s > best.s)) best = { app, s };
     }
   }
-  return best && best.score >= 0.6 ? best : null;
+  return best && best.s >= 55 ? best.app : null;
 }

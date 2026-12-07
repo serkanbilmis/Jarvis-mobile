@@ -1,143 +1,166 @@
 /**
- * Yerel LLM (Qwen 3.5, GGUF) — llama.rn sarmalayıcısı.
+ * llama.rn üzerinden yerel Qwen 3.5 çıkarımı.
+ * - Adreno 7xx+ cihazlarda OpenCL ile GPU'ya yükler, başarısız olursa otomatik CPU'ya düşer
+ * - KV önbelleği q8_0 (bellek ~%50 azalır), flash attention otomatik
+ * - Akışlı (token token) üretim ve araç çağırma (tool calling)
  */
 import { initLlama, type LlamaContext } from 'llama.rn';
-import type { ModelPlan } from '../core/deviceProfile';
 import type { ChatMessage } from '../core/prompt';
-import { modelUri } from './modelManager';
+import { LLM_TOOLS } from '../core/prompt';
+import { stripThinking } from '../core/speechText';
 
-let ctx: LlamaContext | null = null;
-let loadedFile: string | null = null;
-let gpuActive = false;
-let busy = false;
+export interface LoadOptions {
+  modelPath: string;
+  ctx: number;
+  threads: number;
+  gpuLayers: number;
+}
 
-// Qwen ChatML + genel bitiş belirteçleri
-const STOP = ['<|im_end|>', '<|endoftext|>', '<|im_start|>', '</s>', '<|eot_id|>', '<|end|>'];
+export interface ToolCall {
+  name: string;
+  arguments: unknown;
+}
+
+export interface ChatResult {
+  text: string;
+  toolCalls: ToolCall[];
+  tokensPerSec: number;
+  interrupted: boolean;
+}
+
+let context: LlamaContext | null = null;
+let loaded: (LoadOptions & { gpu: boolean; device: string }) | null = null;
 
 export function isLoaded(): boolean {
-  return ctx !== null;
+  return context != null;
 }
 
-export function gpuEnabled(): boolean {
-  return gpuActive;
+export function loadedInfo() {
+  return loaded;
 }
 
-export async function loadLlm(plan: ModelPlan, onProgress?: (pct: number) => void): Promise<void> {
-  if (ctx && loadedFile === plan.llm.fileName) return;
-  await releaseLlm();
+export async function loadModel(opts: LoadOptions, onProgress?: (p: number) => void): Promise<{ gpu: boolean; device: string }> {
+  if (context && loaded?.modelPath === opts.modelPath) return { gpu: loaded.gpu, device: loaded.device };
+  await releaseModel();
 
   const base = {
-    model: modelUri(plan.llm.fileName),
-    n_ctx: plan.nCtx,
-    n_threads: plan.nThreads,
-    n_batch: plan.nBatch,
-    use_mlock: plan.useMlock,
+    model: opts.modelPath,
+    n_ctx: opts.ctx,
+    n_batch: 512,
+    n_ubatch: 512,
+    n_threads: opts.threads,
+    use_mlock: false,
     use_mmap: true,
-    // KV önbelleğini 8-bit tutarak RAM'den ~%45 tasarruf
+    flash_attn_type: 'auto',
     cache_type_k: 'q8_0',
     cache_type_v: 'q8_0',
-    flash_attn_type: 'auto',
-    ctx_shift: true,
-  } as const;
+    ctx_shift: false,
+  };
 
-  const progress = (p: number) => onProgress?.(Math.round(p));
+  const attempt = async (gpuLayers: number) =>
+    initLlama({ ...base, n_gpu_layers: gpuLayers } as Parameters<typeof initLlama>[0], (p: number) =>
+      onProgress?.(p / 100),
+    );
 
-  if (plan.nGpuLayers > 0) {
-    try {
-      ctx = await initLlama({ ...base, n_gpu_layers: plan.nGpuLayers } as any, progress);
-      gpuActive = true;
-    } catch (e) {
-      console.warn('[llm] GPU ile yükleme başarısız, CPU ile deneniyor', e);
-      ctx = null;
-    }
+  let ctx: LlamaContext;
+  let usedGpu = false;
+  try {
+    ctx = await attempt(opts.gpuLayers);
+    usedGpu = opts.gpuLayers > 0 && Boolean((ctx as unknown as { gpu?: boolean }).gpu);
+  } catch (e) {
+    if (opts.gpuLayers <= 0) throw e;
+    // GPU sürücüsü uyumsuzsa CPU ile tekrar dene
+    ctx = await attempt(0);
   }
-  if (!ctx) {
-    try {
-      ctx = await initLlama({ ...base, n_gpu_layers: 0 } as any, progress);
-    } catch (e) {
-      // Bazı cihazlarda q8_0 KV + flash attention desteklenmez → en sade ayarlar
-      console.warn('[llm] varsayılan ayarlarla yeniden deneniyor', e);
-      ctx = await initLlama({ model: base.model, n_ctx: base.n_ctx, n_threads: base.n_threads, n_gpu_layers: 0, use_mlock: false } as any, progress);
-    }
-    gpuActive = false;
-  }
-  loadedFile = plan.llm.fileName;
+  context = ctx;
+  const device = usedGpu ? 'GPU (OpenCL)' : `CPU · ${opts.threads} iş parçacığı`;
+  loaded = { ...opts, gpu: usedGpu, device };
+  return { gpu: usedGpu, device };
 }
 
-export async function releaseLlm(): Promise<void> {
-  if (ctx) {
-    try { await ctx.stopCompletion(); } catch { /* yok say */ }
-    try { await ctx.release(); } catch { /* yok say */ }
+export async function releaseModel(): Promise<void> {
+  if (context) {
+    try {
+      await context.stopCompletion();
+    } catch {}
+    await context.release();
   }
-  ctx = null;
-  loadedFile = null;
-  gpuActive = false;
+  context = null;
+  loaded = null;
 }
 
-export interface GenerateResult {
-  text: string;
-  tokensPerSec: number;
-  stopped: boolean;
+export async function stopGeneration(): Promise<void> {
+  if (context) await context.stopCompletion();
+}
+
+interface RawToolCall {
+  function?: { name?: string; arguments?: unknown };
+  name?: string;
+  arguments?: unknown;
 }
 
 /**
- * Akışlı yanıt üretir. onToken her yeni parçada tüm birikmiş metinle çağrılır.
+ * Sohbet tamamlaması. `onText` her yeni görünür metin parçasında çağrılır
+ * (araç çağrısı JSON'u ve <think> blokları kullanıcıya akıtılmaz).
  */
-export async function generate(
+export async function chat(
   messages: ChatMessage[],
-  opts: { maxTokens: number; temperature: number },
-  onToken: (accumulated: string, piece: string) => void,
-): Promise<GenerateResult> {
-  if (!ctx) throw new Error('Model yüklü değil');
-  if (busy) await stop();
-  busy = true;
-  let acc = '';
-  try {
-    const res = await ctx.completion(
-      {
-        messages,
-        n_predict: opts.maxTokens,
-        temperature: opts.temperature,
-        top_p: 0.9,
-        top_k: 40,
-        min_p: 0.05,
-        penalty_repeat: 1.08,
-        stop: STOP,
-        jinja: true,
-        enable_thinking: false,
-        chat_template_kwargs: { enable_thinking: false },
-      } as any,
-      (data: { token: string }) => {
-        acc += data.token;
-        onToken(acc, data.token);
-      },
-    );
-    const timings = (res as any)?.timings;
-    return {
-      text: (res as any)?.text ?? acc,
-      tokensPerSec: timings?.predicted_per_second ?? 0,
-      stopped: Boolean((res as any)?.stopped_word || (res as any)?.interrupted),
-    };
-  } finally {
-    busy = false;
-  }
-}
+  opts: { onText?: (delta: string, full: string) => void; maxTokens?: number; useTools?: boolean } = {},
+): Promise<ChatResult> {
+  if (!context) throw new Error('Model yüklenmedi');
+  let raw = '';
+  let shown = '';
+  let suppress = false;
 
-export async function stop(): Promise<void> {
-  if (ctx) {
-    try { await ctx.stopCompletion(); } catch { /* yok say */ }
-  }
-}
-
-/** Modeli ısıtır: ilk yanıt gecikmesini azaltır (sistem istemini önbelleğe alır) */
-export async function warmup(systemPrompt: string): Promise<void> {
-  if (!ctx) return;
-  try {
-    await ctx.completion({
-      messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: 'Merhaba' }],
-      n_predict: 1,
+  const result = await context.completion(
+    {
+      messages,
+      n_predict: opts.maxTokens ?? 400,
+      // Qwen 3.5 düşünmesiz mod için önerilen örnekleme ayarları
+      temperature: 0.7,
+      top_p: 0.8,
+      top_k: 20,
+      min_p: 0,
+      penalty_present: 1.2,
+      stop: ['<|im_end|>', '<|endoftext|>'],
       jinja: true,
-      enable_thinking: false,
-    } as any);
-  } catch { /* ısınma başarısız olabilir, önemli değil */ }
+      ...(opts.useTools ? { tools: LLM_TOOLS as unknown as object[], tool_choice: 'auto' } : {}),
+      chat_template_kwargs: { enable_thinking: false },
+    } as Parameters<LlamaContext['completion']>[0],
+    (data: { token?: string }) => {
+      if (!data.token) return;
+      raw += data.token;
+      const trimmed = raw.trimStart();
+      // Araç çağrısı gibi görünen çıktıyı ekrana basma
+      if (!suppress && (trimmed.startsWith('<tool_call') || trimmed.startsWith('{"name"'))) suppress = true;
+      if (suppress) return;
+      const visible = stripThinking(raw);
+      if (visible.length > shown.length) {
+        const delta = visible.slice(shown.length);
+        shown = visible;
+        opts.onText?.(delta, shown);
+      }
+    },
+  );
+
+  const r = result as unknown as {
+    text?: string;
+    content?: string;
+    tool_calls?: RawToolCall[];
+    interrupted?: boolean;
+    timings?: { predicted_per_second?: number };
+  };
+  const toolCalls: ToolCall[] = (r.tool_calls ?? [])
+    .map((t) => ({ name: t.function?.name ?? t.name ?? '', arguments: t.function?.arguments ?? t.arguments ?? {} }))
+    .filter((t) => t.name);
+  const text = stripThinking(r.content ?? r.text ?? raw)
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/g, '')
+    .trim();
+
+  return {
+    text: toolCalls.length && suppress ? '' : text,
+    toolCalls,
+    tokensPerSec: r.timings?.predicted_per_second ?? 0,
+    interrupted: Boolean(r.interrupted),
+  };
 }

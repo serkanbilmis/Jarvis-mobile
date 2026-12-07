@@ -5,19 +5,22 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
-    "backgroundColor": "#02060D",
+    "backgroundColor": "#02060C",
     "newArchEnabled": true,
+    "icon": "./assets/icon.png",
     "splash": {
-      "backgroundColor": "#02060D",
-      "resizeMode": "contain"
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#02060C"
     },
     "android": {
-      "package": "com.jarvis.mobile",
+      "package": "com.jarvis.local",
       "versionCode": 1,
-      "edgeToEdgeEnabled": true,
       "adaptiveIcon": {
-        "backgroundColor": "#02060D"
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#02060C"
       },
+      "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.RECORD_AUDIO",
         "android.permission.MODIFY_AUDIO_SETTINGS",
@@ -26,8 +29,7 @@
         "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.VIBRATE",
         "android.permission.WAKE_LOCK",
-        "com.android.alarm.permission.SET_ALARM",
-        "android.permission.INTERNET"
+        "com.android.alarm.permission.SET_ALARM"
       ],
       "blockedPermissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
@@ -41,74 +43,26 @@
         {
           "android": {
             "minSdkVersion": 26,
-            "enableProguardInReleaseBuilds": true,
-            "extraProguardRules": "-keep class com.rnllama.** { *; }\n-keep class com.rnwhisper.** { *; }\n-keep class com.k2fsa.sherpa.onnx.** { *; }\n-keep class com.sherpaonnx.** { *; }\n-keep class expo.modules.jarvissystem.** { *; }"
-          },
-          "ios": {
-            "deploymentTarget": "16.4"
+            "buildArchs": ["arm64-v8a"],
+            "enableProguardInReleaseBuilds": false,
+            "useLegacyPackaging": true
           }
         }
       ],
-      [
-        "llama.rn",
-        {
-          "enableOpenCL": true
-        }
-      ],
+      ["llama.rn", { "enableOpenCL": true }],
       "expo-sqlite",
       [
         "expo-notifications",
         {
-          "color": "#00E5FF"
+          "color": "#00E5FF",
+          "defaultChannel": "jarvis-reminders"
         }
       ],
       [
         "expo-audio",
-        {
-          "microphonePermission": "JARVIS sesli komutlarınızı cihaz üzerinde işlemek için mikrofonu kullanır."
-        }
+        { "microphonePermission": "JARVIS sesli komutlarınızı cihaz üzerinde, çevrimdışı olarak tanımak için mikrofonu kullanır." }
       ],
-      "./plugins/withJarvisNative.js"
-    ],
-    "ios": {
-      "bundleIdentifier": "com.jarvis.mobile",
-      "buildNumber": "1",
-      "supportsTablet": false,
-      "infoPlist": {
-        "NSMicrophoneUsageDescription": "JARVIS sesli komutlarınızı cihaz üzerinde, internete göndermeden işler.",
-        "NSAlarmKitUsageDescription": "JARVIS, sesli komutla istediğiniz alarm ve zamanlayıcıları kurar.",
-        "ITSAppUsesNonExemptEncryption": false,
-        "LSApplicationQueriesSchemes": [
-          "whatsapp",
-          "instagram",
-          "youtube",
-          "spotify",
-          "tg",
-          "comgooglemaps",
-          "maps",
-          "googlegmail",
-          "message",
-          "sms",
-          "facetime",
-          "photos-redirect",
-          "calshow",
-          "music",
-          "mobilenotes",
-          "shortcuts",
-          "itms-apps",
-          "podcasts",
-          "twitter",
-          "snssdk1233",
-          "nflx",
-          "googlechrome",
-          "fb",
-          "x-safari-https"
-        ]
-      },
-      "entitlements": {
-        "com.apple.developer.kernel.increased-memory-limit": true,
-        "com.apple.developer.kernel.extended-virtual-addressing": true
-      }
-    }
+      "./plugins/withJarvisAndroid.js"
+    ]
   }
 }

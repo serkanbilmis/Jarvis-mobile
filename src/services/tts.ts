@@ -1,173 +1,197 @@
 /**
- * Çevrimdışı Türkçe seslendirme: Piper sesi (VITS/ONNX), sherpa-onnx motoru ile.
- * Cümleler sıraya alınır; biri çalarken sonraki sentezlenir (boru hattı).
- * Çalma sırasında ses zarfı levelBus'a yayınlanır → halkalar konuşmaya göre titreşir.
- * Piper yüklenemezse Android'in yerleşik TTS motoruna (expo-speech) düşer.
+ * Çevrimdışı Türkçe seslendirme.
+ * Birincil: Piper (sherpa-onnx, APK'ya gömülü "tr_TR-fahrettin-medium").
+ * Yedek: Android'in yerleşik TTS motoru (expo-speech) — Piper yüklenemezse.
+ *
+ * Cümleler kuyruğa alınır; bir cümle çalarken sonraki sentezlenir (boru hattı),
+ * böylece LLM hâlâ yazarken JARVIS konuşmaya başlar.
  */
-import * as FileSystem from 'expo-file-system/legacy';
 import * as Speech from 'expo-speech';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { createTTS } from 'react-native-sherpa-onnx/tts';
-import { bytesToBase64, encodeWav, envelope } from '../core/audio';
-import { cleanForSpeech } from '../core/sentences';
-import { PIPER_VOICE_ASSET_DIR } from '../core/models';
-import { levelBus } from '../state/store';
+import { encodeWav, envelope, floatToInt16 } from '../core/audio';
+import { PIPER_VOICE } from '../core/modelCatalog';
+import { toSpeakable } from '../core/speechText';
+import { levelBus, setState, getState } from '../state/store';
+import { cacheFile } from './models';
 
-type Engine = { generateSpeech(text: string, opts?: unknown): Promise<{ samples: number[]; sampleRate: number }>; destroy(): Promise<void> };
+type Engine = Awaited<ReturnType<typeof createTTS>>;
 
-let engine: Engine | null = null;
-let mode: 'piper' | 'system' | 'none' = 'none';
+let piper: Engine | null = null;
+let engine: 'piper' | 'system' | 'none' = 'none';
+
+interface Clip {
+  uri: string;
+  env: number[];
+  durationMs: number;
+}
+
 const queue: string[] = [];
 let running = false;
-let generation = 0; // stop() çağrılınca artar, eski işler iptal olur
+let generation = 0;
 let player: AudioPlayer | null = null;
 let envTimer: ReturnType<typeof setInterval> | null = null;
+let clipCounter = 0;
 let idleResolvers: (() => void)[] = [];
-let fileSeq = 0;
 
-export function ttsMode(): typeof mode {
-  return mode;
-}
-
-export async function loadTts(threads = 2): Promise<typeof mode> {
-  await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false, interruptionMode: 'duckOthers' } as any).catch(() => undefined);
+export async function initTts(): Promise<'piper' | 'system'> {
+  await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: false }).catch(() => {});
   try {
-    engine = (await createTTS({
-      modelPath: { type: 'asset', path: PIPER_VOICE_ASSET_DIR },
+    piper = await createTTS({
+      modelPath: { type: 'asset', path: PIPER_VOICE.assetDir },
       modelType: 'vits',
-      numThreads: threads,
-      maxNumSentences: 1,
-    } as any)) as unknown as Engine;
-    mode = 'piper';
+      numThreads: 2,
+    } as Parameters<typeof createTTS>[0]);
+    engine = 'piper';
   } catch (e) {
     console.warn('[tts] Piper yüklenemedi, sistem TTS kullanılacak', e);
-    engine = null;
-    mode = 'system';
+    piper = null;
+    engine = 'system';
   }
-  return mode;
+  setState({ ttsEngine: engine });
+  return engine;
 }
 
-export async function releaseTts(): Promise<void> {
-  stopSpeaking();
-  if (engine) { try { await engine.destroy(); } catch { /* yok say */ } }
-  engine = null;
-  mode = 'none';
+async function synth(text: string, gen: number): Promise<Clip | null> {
+  if (!piper || gen !== generation) return null;
+  const rate = getState().settings.speechRate;
+  const audio = await piper.generateSpeech(text, { sid: 0, speed: rate } as never);
+  if (gen !== generation) return null;
+  const samples = audio.samples as unknown as number[];
+  const wav = encodeWav(floatToInt16(samples), audio.sampleRate);
+  clipCounter = (clipCounter + 1) % 8;
+  const file = cacheFile(`jarvis-tts-${clipCounter}.wav`);
+  if (file.exists) file.delete();
+  file.create();
+  file.write(wav);
+  return {
+    uri: file.uri,
+    env: envelope(samples, audio.sampleRate, 30),
+    durationMs: (samples.length / audio.sampleRate) * 1000,
+  };
 }
 
-/** Konuşma sırasına cümle ekler */
+function playClip(clip: Clip, gen: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (gen !== generation) return resolve();
+    player?.remove();
+    player = createAudioPlayer({ uri: clip.uri });
+    const started = Date.now();
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      if (envTimer) clearInterval(envTimer);
+      envTimer = null;
+      levelBus.emit(0, 'voice');
+      resolve();
+    };
+    player.addListener('playbackStatusUpdate', (s: { didJustFinish?: boolean }) => {
+      if (s.didJustFinish) finish();
+    });
+    // Konuşma zarfını reaktöre aktar (30 fps)
+    envTimer = setInterval(() => {
+      if (gen !== generation) return finish();
+      const i = Math.floor(((Date.now() - started) / 1000) * 30);
+      levelBus.emit(clip.env[Math.min(i, clip.env.length - 1)] ?? 0, 'voice');
+    }, 33);
+    // Güvenlik ağı: bitiş olayı gelmezse
+    setTimeout(finish, clip.durationMs + 1500);
+    player.play();
+  });
+}
+
+function speakSystem(text: string, gen: number): Promise<void> {
+  return new Promise((resolve) => {
+    if (gen !== generation) return resolve();
+    // Sistem TTS seviye bilgisi vermez; hafif yapay nabız üret
+    let t = 0;
+    envTimer = setInterval(() => {
+      t += 1;
+      levelBus.emit(0.35 + 0.3 * Math.abs(Math.sin(t / 3)), 'voice');
+    }, 50);
+    const done = () => {
+      if (envTimer) clearInterval(envTimer);
+      envTimer = null;
+      levelBus.emit(0, 'voice');
+      resolve();
+    };
+    Speech.speak(text, {
+      language: 'tr-TR',
+      rate: getState().settings.speechRate,
+      pitch: 0.9,
+      onDone: done,
+      onStopped: done,
+      onError: done,
+    });
+  });
+}
+
+async function run(gen: number) {
+  running = true;
+  // Boru hattı: bir cümle çalarken bir sonraki arka planda sentezlenir
+  let next: Promise<Clip | null> | null = null;
+  try {
+    while (gen === generation && (queue.length || next)) {
+      if (engine === 'system') {
+        await speakSystem(queue.shift()!, gen);
+        continue;
+      }
+      const current: Promise<Clip | null> = next ?? synth(queue.shift()!, gen);
+      next = null;
+      const clip = await current;
+      if (queue.length) next = synth(queue.shift()!, gen).catch(() => null);
+      if (clip) await playClip(clip, gen);
+    }
+  } catch (e) {
+    console.warn('[tts] seslendirme hatası', e);
+  } finally {
+    if (gen === generation) {
+      running = false;
+      idleResolvers.forEach((r) => r());
+      idleResolvers = [];
+    }
+  }
+}
+
+/** Metni seslendirme kuyruğuna ekler. */
 export function speak(text: string): void {
-  const t = cleanForSpeech(text);
-  if (!t) return;
-  queue.push(t);
+  const clean = toSpeakable(text);
+  if (!clean || engine === 'none') return;
+  queue.push(clean);
   if (!running) void run(generation);
+}
+
+/** Kuyruk boşalıp son cümle bitene kadar bekler. */
+export function whenIdle(): Promise<void> {
+  if (!running && !queue.length) return Promise.resolve();
+  return new Promise((r) => idleResolvers.push(r));
 }
 
 export function isSpeaking(): boolean {
   return running;
 }
 
-/** Sıradaki tüm konuşma bitene kadar bekler */
-export function whenIdle(): Promise<void> {
-  if (!running && !queue.length) return Promise.resolve();
-  return new Promise((r) => idleResolvers.push(r));
-}
-
+/** Konuşmayı anında keser (kullanıcı söz kestiğinde). */
 export function stopSpeaking(): void {
   generation += 1;
   queue.length = 0;
-  if (player) { try { player.pause(); player.remove(); } catch { /* yok say */ } player = null; }
-  if (envTimer) { clearInterval(envTimer); envTimer = null; }
-  Speech.stop();
-  levelBus.emit(0);
   running = false;
-  const rs = idleResolvers; idleResolvers = []; rs.forEach((r) => r());
-}
-
-interface Clip { uri: string; env: number[]; fps: number }
-
-async function synth(text: string): Promise<Clip | null> {
-  if (!engine) return null;
-  const audio = await engine.generateSpeech(text);
-  const samples = audio.samples;
-  const wav = encodeWav(samples, audio.sampleRate);
-  fileSeq = (fileSeq + 1) % 8; // döngüsel 8 dosya: depolama birikmez
-  const uri = `${FileSystem.cacheDirectory}tts-${fileSeq}.wav`;
-  await FileSystem.writeAsStringAsync(uri, bytesToBase64(wav), { encoding: FileSystem.EncodingType.Base64 });
-  return { uri, env: envelope(samples, audio.sampleRate, 30), fps: 30 };
-}
-
-function playClip(clip: Clip, gen: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (gen !== generation) { resolve(); return; }
-    const p = createAudioPlayer({ uri: clip.uri });
-    player = p;
-    let done = false;
-    const end = () => {
-      if (done) return;
-      done = true;
-      if (envTimer) { clearInterval(envTimer); envTimer = null; }
-      sub.remove();
-      try { p.remove(); } catch { /* yok say */ }
-      if (player === p) player = null;
-      resolve();
-    };
-    const sub = p.addListener('playbackStatusUpdate', (s: any) => { if (s?.didJustFinish) end(); });
-    envTimer = setInterval(() => {
-      if (gen !== generation) { end(); return; }
-      const i = Math.floor((p.currentTime ?? 0) * clip.fps);
-      levelBus.emit(clip.env[Math.min(i, clip.env.length - 1)] ?? 0);
-    }, 33);
-    p.play();
-    // güvenlik: süre + 2 sn sonra yine de bitir
-    setTimeout(end, (clip.env.length / clip.fps) * 1000 + 2000);
-  });
-}
-
-function speakSystem(text: string, gen: number): Promise<void> {
-  return new Promise((resolve) => {
-    if (gen !== generation) { resolve(); return; }
-    // Sistem TTS'inde gerçek zarf yok: konuşma boyunca yapay titreşim
-    const t0 = Date.now();
-    envTimer = setInterval(() => {
-      const x = (Date.now() - t0) / 1000;
-      levelBus.emit(0.35 + 0.3 * Math.abs(Math.sin(x * 9)) * Math.abs(Math.sin(x * 2.3)));
-    }, 33);
-    const fin = () => { if (envTimer) { clearInterval(envTimer); envTimer = null; } resolve(); };
-    Speech.speak(text, { language: 'tr-TR', rate: 1.0, pitch: 0.9, onDone: fin, onStopped: fin, onError: fin });
-  });
-}
-
-async function run(gen: number): Promise<void> {
-  running = true;
+  if (envTimer) clearInterval(envTimer);
+  envTimer = null;
   try {
-    let pending: Promise<Clip | null> | null = null;
-    let pendingText = '';
-    while (gen === generation) {
-      let clipP: Promise<Clip | null>;
-      let text: string;
-      if (pending) {
-        clipP = pending; text = pendingText; pending = null;
-      } else {
-        if (!queue.length) break;
-        text = queue.shift()!;
-        if (mode !== 'piper') { await speakSystem(text, gen); continue; }
-        clipP = synth(text).catch(() => null);
-      }
-      const clip = await clipP;
-      if (gen !== generation) break;
-      // Boru hattı: bu cümle çalarken bir sonrakini sentezle
-      if (queue.length && mode === 'piper') {
-        pendingText = queue.shift()!;
-        pending = synth(pendingText).catch(() => null);
-      }
-      if (clip) await playClip(clip, gen);
-      else await speakSystem(text, gen);
-    }
-  } finally {
-    if (gen === generation) {
-      running = false;
-      levelBus.emit(0);
-      const rs = idleResolvers; idleResolvers = []; rs.forEach((r) => r());
-    }
-  }
+    player?.pause();
+  } catch {}
+  Speech.stop();
+  levelBus.emit(0, 'voice');
+  idleResolvers.forEach((r) => r());
+  idleResolvers = [];
+}
+
+export async function releaseTts(): Promise<void> {
+  stopSpeaking();
+  player?.remove();
+  player = null;
+  if (piper) await piper.destroy();
+  piper = null;
 }

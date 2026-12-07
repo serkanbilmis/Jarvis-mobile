@@ -1,80 +1,71 @@
-/**
- * Hafif global durum deposu (ek bağımlılık yok). Seçici ile abone olan
- * bileşenler yalnızca ilgilendikleri alan değişince yeniden çizilir.
- */
-import { useSyncExternalStore, useRef } from 'react';
-import type { ModelPlan } from '../core/deviceProfile';
-import type { LlmTier } from '../core/models';
+/** Bağımlılıksız küçük global durum deposu (useSyncExternalStore). */
+import { useSyncExternalStore } from 'react';
+import type { DeviceProfile, Recommendation } from '../core/deviceAnalyzer';
 import type { LiveStats } from '../../modules/jarvis-system';
 
-export type Phase = 'boot' | 'setup' | 'loading' | 'ready' | 'error';
-export type Activity = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking';
+export type AssistantStatus =
+  | 'booting'
+  | 'needs_setup'
+  | 'loading'
+  | 'idle'
+  | 'listening'
+  | 'transcribing'
+  | 'thinking'
+  | 'speaking'
+  | 'error';
 
 export interface UiMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
-  pending?: boolean;
-  /** Yanıtın kaynağı: kural motoru veya LLM */
-  via?: 'komut' | 'llm';
-  ms?: number;
+  ts: number;
+  /** Komut ile gerçekleştirilen eylem (ör. "ALARM 07:00") */
+  action?: string;
 }
 
 export interface DownloadState {
-  key: string;
+  id: string;
   label: string;
-  received: number;
-  total: number;
-  done: boolean;
+  bytesWritten: number;
+  totalBytes: number;
+  status: 'idle' | 'downloading' | 'paused' | 'done' | 'error';
   error?: string;
 }
 
-export interface Settings {
-  userName: string;
-  voiceEnabled: boolean;
-  /** Yanıt bitince otomatik tekrar dinle (sohbet modu) */
-  continuous: boolean;
-  tierOverride: LlmTier | null;
-  temperature: number;
-}
-
 export interface AppState {
-  phase: Phase;
-  phaseDetail: string;
-  activity: Activity;
+  status: AssistantStatus;
+  statusDetail: string;
   messages: UiMessage[];
-  plan: ModelPlan | null;
-  deviceName: string;
-  llmReady: boolean;
-  sttReady: boolean;
-  ttsReady: boolean;
+  streamingText: string;
+  profile: DeviceProfile | null;
+  recommendation: Recommendation | null;
+  activeLlmId: string | null;
+  activeWhisperId: string | null;
+  installed: Record<string, number>;
   downloads: Record<string, DownloadState>;
-  stats: LiveStats | null;
-  tokensPerSec: number;
-  settings: Settings;
-  tab: 'core' | 'system' | 'vault' | 'setup';
-  toast: string | null;
+  live: LiveStats | null;
+  llmStats: { tokensPerSec: number; gpu: boolean; device: string; ctx: number; threads: number } | null;
+  ttsEngine: 'piper' | 'system' | 'none';
+  settings: { autoSpeak: boolean; handsFree: boolean; speechRate: number };
 }
 
-const initial: AppState = {
-  phase: 'boot',
-  phaseDetail: 'Sistemler başlatılıyor',
-  activity: 'idle',
+let state: AppState = {
+  status: 'booting',
+  statusDetail: 'Sistemler başlatılıyor…',
   messages: [],
-  plan: null,
-  deviceName: '',
-  llmReady: false,
-  sttReady: false,
-  ttsReady: false,
+  streamingText: '',
+  profile: null,
+  recommendation: null,
+  activeLlmId: null,
+  activeWhisperId: null,
+  installed: {},
   downloads: {},
-  stats: null,
-  tokensPerSec: 0,
-  settings: { userName: '', voiceEnabled: true, continuous: false, tierOverride: null, temperature: 0.6 },
-  tab: 'core',
-  toast: null,
+  live: null,
+  llmStats: null,
+  ttsEngine: 'none',
+  settings: { autoSpeak: true, handsFree: false, speechRate: 1.0 },
 };
 
-let state: AppState = initial;
 const listeners = new Set<() => void>();
 
 export function getState(): AppState {
@@ -92,50 +83,35 @@ export function subscribe(l: () => void): () => void {
   return () => listeners.delete(l);
 }
 
-export function useStore<T>(selector: (s: AppState) => T, equal: (a: T, b: T) => boolean = Object.is): T {
-  const last = useRef<{ v: T } | null>(null);
-  const get = () => {
-    const v = selector(state);
-    if (last.current && equal(last.current.v, v)) return last.current.v;
-    last.current = { v };
-    return v;
-  };
-  return useSyncExternalStore(subscribe, get, get);
+export function useStore<T>(selector: (s: AppState) => T): T {
+  return useSyncExternalStore(subscribe, () => selector(state));
 }
 
-export function shallow<T extends object>(a: T, b: T): boolean {
-  if (a === b) return true;
-  const ka = Object.keys(a) as (keyof T)[];
-  if (ka.length !== Object.keys(b).length) return false;
-  return ka.every((k) => Object.is(a[k], b[k]));
-}
-
-// ---- Mesaj yardımcıları ----
-let seq = 0;
-export function newId(): string {
-  seq += 1;
-  return `${Date.now().toString(36)}-${seq}`;
-}
-
-export function pushMessage(m: Omit<UiMessage, 'id'> & { id?: string }): string {
-  const id = m.id ?? newId();
-  setState((s) => ({ messages: [...s.messages.slice(-80), { ...m, id }] }));
-  return id;
-}
-
-export function updateMessage(id: string, patch: Partial<UiMessage>): void {
-  setState((s) => ({ messages: s.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)) }));
-}
-
-export function toast(text: string): void {
-  setState({ toast: text });
-  setTimeout(() => { if (state.toast === text) setState({ toast: null }); }, 3500);
-}
-
-// ---- Yüksek frekanslı ses seviyesi kanalı (React yeniden çizimi olmadan) ----
-type LevelListener = (level: number) => void;
+/**
+ * Yüksek frekanslı ses seviyesi (mikrofon/konuşma) için ayrı kanal:
+ * React yeniden çizimi tetiklemeden doğrudan Animated değerlerini besler.
+ */
+type LevelListener = (level: number, source: 'mic' | 'voice') => void;
 const levelListeners = new Set<LevelListener>();
+
 export const levelBus = {
-  emit(level: number) { levelListeners.forEach((l) => l(level)); },
-  subscribe(l: LevelListener) { levelListeners.add(l); return () => { levelListeners.delete(l); }; },
+  emit(level: number, source: 'mic' | 'voice') {
+    levelListeners.forEach((l) => l(level, source));
+  },
+  on(l: LevelListener): () => void {
+    levelListeners.add(l);
+    return () => levelListeners.delete(l);
+  },
 };
+
+let idCounter = 0;
+export function newId(): string {
+  idCounter += 1;
+  return `${Date.now().toString(36)}-${idCounter}`;
+}
+
+export function pushMessage(m: Omit<UiMessage, 'id' | 'ts'> & { ts?: number }): UiMessage {
+  const msg: UiMessage = { id: newId(), ts: m.ts ?? Date.now(), ...m };
+  setState((s) => ({ messages: [...s.messages.slice(-199), msg] }));
+  return msg;
+}

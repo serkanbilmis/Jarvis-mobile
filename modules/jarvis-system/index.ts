@@ -1,92 +1,34 @@
-import { Platform } from 'react-native';
-import { requireOptionalNativeModule } from 'expo-modules-core';
-
-export interface DeviceProfileRaw {
-  totalRamBytes: number;
-  availRamBytes: number;
-  cores: number;
-  maxFreqMHz: number;
-  freeStorageBytes: number;
-  totalStorageBytes: number;
-  isLowRamDevice: boolean;
-  abis: string[];
-  socVendor: string;
-  manufacturer: string;
-  model: string;
-  sdkInt: number;
-  release: string;
-  /** Yalnızca iOS: uygulamanın kullanabileceği azami bellek (bayt) */
-  appMemoryLimitBytes?: number;
-}
+import { requireNativeModule } from 'expo-modules-core';
+import type { DeviceProfile } from '../../src/core/deviceAnalyzer';
+import type { InstalledApp } from '../../src/core/appMatcher';
 
 export interface LiveStats {
-  ramTotalBytes: number;
-  ramAvailBytes: number;
+  totalRamBytes: number;
+  availRamBytes: number;
   lowMemory: boolean;
   appNativeHeapBytes: number;
-  storageFreeBytes: number;
-  storageTotalBytes: number;
+  appJavaHeapBytes: number;
+  appCpuPercent: number;
+  cpuFreqsMhz: number[];
   batteryPercent: number;
   charging: boolean;
   batteryTempC: number;
-  batteryVoltageMv: number;
-  batteryCurrentMa: number;
-  /** 0 yok … 6 kapanma (PowerManager.THERMAL_STATUS_*), -1 bilinmiyor */
+  /** PowerManager.THERMAL_STATUS_*: 0 yok … 6 kapanma; -1 bilinmiyor */
   thermalStatus: number;
-  thermalHeadroom: number;
   powerSave: boolean;
-  coreLoads: number[];
-  coreCurMHz: number[];
+  freeStorageBytes: number;
+  totalStorageBytes: number;
+  uptimeMs: number;
 }
-
-export interface LaunchableApp {
-  label: string;
-  packageName: string;
-}
-
-/** Android çoğu çağrıyı eşzamanlı, iOS eşzamansız (Promise) döndürür; JS her ikisini de await eder. */
-type MaybeAsync<T> = T | Promise<T>;
 
 interface JarvisSystemNative {
-  getDeviceProfile(): MaybeAsync<DeviceProfileRaw>;
-  getLiveStats(): MaybeAsync<LiveStats>;
-  listLaunchableApps(): Promise<LaunchableApp[]>;
-  /** Android: paket adı · iOS: URL şeması */
-  openApp(target: string): MaybeAsync<boolean>;
-  setAlarm(hour: number, minute: number, message: string, skipUi: boolean): MaybeAsync<boolean>;
-  setTimer(seconds: number, message: string, skipUi: boolean): MaybeAsync<boolean>;
-  showAlarms(): MaybeAsync<boolean>;
-  openSettings(panel: string): MaybeAsync<boolean>;
-  canScheduleExactAlarms(): boolean;
-  openExactAlarmSettings(): boolean;
-  setTorch(on: boolean): MaybeAsync<boolean>;
-  alarmKitAvailable?(): Promise<boolean>;
+  getDeviceProfile(): DeviceProfile;
+  getLiveStats(): LiveStats;
+  setAlarm(hour: number, minute: number, message: string | null, skipUi: boolean): boolean;
+  setTimer(seconds: number, message: string | null, skipUi: boolean): boolean;
+  showAlarms(): boolean;
+  listLaunchableApps(): Promise<InstalledApp[]>;
+  openApp(packageName: string): boolean;
 }
 
-const native =
-  Platform.OS === 'android' || Platform.OS === 'ios'
-    ? requireOptionalNativeModule<JarvisSystemNative>('JarvisSystem')
-    : null;
-
-export const isAvailable = native != null;
-export const isIOS = Platform.OS === 'ios';
-
-function need(): JarvisSystemNative {
-  if (!native) throw new Error('JarvisSystem yerel modülü bulunamadı (geliştirme derlemesi gerekli, Expo Go desteklenmez).');
-  return native;
-}
-
-export const JarvisSystem = {
-  getDeviceProfile: async () => need().getDeviceProfile(),
-  getLiveStats: async () => need().getLiveStats(),
-  listLaunchableApps: () => need().listLaunchableApps(),
-  openApp: async (target: string) => need().openApp(target),
-  setAlarm: async (h: number, m: number, msg: string, skipUi = true) => need().setAlarm(h, m, msg, skipUi),
-  setTimer: async (s: number, msg: string, skipUi = true) => need().setTimer(s, msg, skipUi),
-  showAlarms: async () => need().showAlarms(),
-  openSettings: async (panel: string) => need().openSettings(panel),
-  canScheduleExactAlarms: () => need().canScheduleExactAlarms(),
-  openExactAlarmSettings: () => need().openExactAlarmSettings(),
-  setTorch: async (on: boolean) => need().setTorch(on),
-  alarmKitAvailable: async () => (native?.alarmKitAvailable ? native.alarmKitAvailable() : Platform.OS === 'android'),
-};
+export default requireNativeModule<JarvisSystemNative>('JarvisSystem');

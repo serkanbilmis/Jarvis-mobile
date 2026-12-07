@@ -1,286 +1,358 @@
 /**
- * JARVIS orkestratörü: açılış, model yükleme, ses → metin → komut/LLM →
- * ses akışı ve kalıcı hafıza.
+ * JARVIS orkestratörü: cihaz analizi → model kurulumu → dinle → anla → uygula/yanıtla → konuş.
  */
-import { AppState as RNAppState } from 'react-native';
-import { planForTier, planModel, type ModelPlan } from '../core/deviceProfile';
-import { whisperBySize, type LlmTier } from '../core/models';
-import { parseIntent } from '../core/intentParser';
-import { parseModelReply, visiblePartial } from '../core/actionProtocol';
-import { buildMessages, systemPrompt } from '../core/prompt';
-import { SentenceStream } from '../core/sentences';
-import { trUpperFirst } from '../core/turkish';
-import { getState, setState, pushMessage, updateMessage, toast, type Settings } from '../state/store';
+import { AppState as RNAppState, type AppStateStatus } from 'react-native';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import JarvisSystem from '../../modules/jarvis-system';
+import { analyzeDevice } from '../core/deviceAnalyzer';
+import { parseIntent, type Intent } from '../core/intentParser';
+import { llmSpec, llmVariant, parseLlmId } from '../core/modelCatalog';
+import { buildSystemPrompt, toolCallToIntent, trimHistory, type ChatMessage } from '../core/prompt';
+import { SentenceStreamer } from '../core/speechText';
+import { getState, pushMessage, setState, type AssistantStatus } from '../state/store';
+import { executeIntent, initNotifications } from './actions';
 import * as db from './db';
 import * as llm from './llm';
+import { downloadModel, installedPath, scanInstalled } from './models';
 import * as stt from './stt';
 import * as tts from './tts';
-import { executeIntent } from './actions';
-import { hasModel } from './modelManager';
-import { readDeviceSnapshot, startStatsPolling } from './system';
-import { setupNotifications } from './notifications';
 
-let conversationId = 0;
-let stopPolling: (() => void) | null = null;
-let turnSeq = 0;
+const KEEP_AWAKE_TAG = 'jarvis-active';
+const RELEASE_AFTER_BACKGROUND_MS = 10 * 60_000;
 
-function currentPlan(): ModelPlan {
-  const p = getState().plan;
-  if (!p) throw new Error('Plan hazır değil');
-  return p;
+let busy = false;
+let backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+
+function status(s: AssistantStatus, detail = '') {
+  setState({ status: s, statusDetail: detail });
+  if (s === 'thinking' || s === 'speaking' || s === 'listening') {
+    activateKeepAwakeAsync(KEEP_AWAKE_TAG).catch(() => {});
+  } else {
+    deactivateKeepAwake(KEEP_AWAKE_TAG).catch(() => {});
+  }
 }
 
-export async function saveSettings(patch: Partial<Settings>): Promise<void> {
-  const settings = { ...getState().settings, ...patch };
-  setState({ settings });
-  await db.setSetting('settings', settings);
+function chosenIds() {
+  const s = getState();
+  return { llmId: s.activeLlmId ?? s.recommendation!.llm.id, whisperId: s.activeWhisperId ?? s.recommendation!.whisper.id };
 }
 
-/** Uygulama açılışı */
 export async function boot(): Promise<void> {
   try {
-    setState({ phase: 'boot', phaseDetail: 'Hafıza çekirdeği açılıyor' });
-    await db.db();
-    const saved = await db.getSetting<Partial<Settings>>('settings', {});
-    setState((s) => ({ settings: { ...s.settings, ...saved } }));
-    conversationId = await db.currentConversation();
+    status('booting', 'Hafıza çekirdeği açılıyor…');
+    await db.openDb();
+    await db.pruneMessages();
+    await initNotifications().catch(() => {});
 
-    setState({ phaseDetail: 'Donanım taranıyor' });
-    const { snap, name } = await readDeviceSnapshot();
-    const override = getState().settings.tierOverride;
-    const plan = override ? planForTier(snap, override) : planModel(snap);
-    setState({ plan, deviceName: name });
-    stopPolling?.();
-    stopPolling = startStatsPolling();
+    const history = await db.recentMessages(30);
+    setState({
+      messages: history.map((m) => ({ id: `db-${m.id}`, role: m.role, text: m.content, ts: m.created_at })),
+    });
 
-    // Geçmiş mesajları ekrana getir
-    const history = await db.recentMessages(conversationId, 12);
-    setState({ messages: history.map((m, i) => ({ id: `h${i}`, role: m.role, text: m.content })) });
+    status('booting', 'Donanım analiz ediliyor…');
+    const profile = JarvisSystem.getDeviceProfile();
+    const recommendation = analyzeDevice(profile);
+    const [savedLlm, savedWhisper, savedSettings] = await Promise.all([
+      db.getSetting('llm_id'),
+      db.getSetting('whisper_id'),
+      db.getSetting('ui_settings'),
+    ]);
+    setState({
+      profile,
+      recommendation,
+      activeLlmId: savedLlm ?? recommendation.llm.id,
+      activeWhisperId: savedWhisper ?? recommendation.whisper.id,
+      ...(savedSettings ? { settings: { ...getState().settings, ...JSON.parse(savedSettings) } } : {}),
+    });
 
-    const ready = await modelsPresent(plan);
-    if (!ready) {
-      setState({ phase: 'setup', tab: 'setup', phaseDetail: 'Modeller indirilmeli' });
+    tts.initTts().catch(() => setState({ ttsEngine: 'none' }));
+    scanInstalled();
+
+    if (!recommendation.supported) {
+      status('error', 'Bu cihaz yerel model çalıştırmayı desteklemiyor (64 bit ARM gerekli).');
       return;
     }
-    await loadEngines();
+    const { llmId, whisperId } = chosenIds();
+    if (installedPath(llmId) && installedPath(whisperId)) {
+      await loadModels();
+    } else {
+      status('needs_setup', 'Yapay zekâ çekirdeği kurulmalı');
+    }
+    RNAppState.addEventListener('change', onAppStateChange);
   } catch (e) {
-    setState({ phase: 'error', phaseDetail: e instanceof Error ? e.message : String(e) });
+    status('error', `Başlatma hatası: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
-export async function modelsPresent(plan: ModelPlan = currentPlan()): Promise<boolean> {
-  return (await hasModel(plan.llm.fileName, 100_000_000)) && (await hasModel(whisperBySize(plan.whisper).fileName, 10_000_000));
-}
-
-export async function changeTier(tier: LlmTier | null): Promise<void> {
-  await saveSettings({ tierOverride: tier });
-  const { snap } = await readDeviceSnapshot();
-  setState({ plan: tier ? planForTier(snap, tier) : planModel(snap), llmReady: false });
-  await llm.releaseLlm();
-}
-
-/** STT + TTS + LLM yükler */
-export async function loadEngines(): Promise<void> {
-  const plan = currentPlan();
-  setState({ phase: 'loading', phaseDetail: 'Ses sentezleyici hazırlanıyor' });
+/** Önerilen (veya seçilen) modelleri indirir ve yükler. İnternet yalnızca bu adımda gerekir. */
+export async function installModels(): Promise<void> {
+  const { llmId, whisperId } = chosenIds();
   try {
-    if (!getState().ttsReady) {
-      const mode = await tts.loadTts(2);
-      setState({ ttsReady: mode !== 'none' });
-      if (mode === 'system') toast('Piper sesi bulunamadı; sistem sesi kullanılıyor');
-    }
-    setState({ phaseDetail: 'Ses tanıma (Whisper) yükleniyor' });
-    if (!stt.isSttLoaded()) {
-      await stt.loadStt(whisperBySize(plan.whisper).fileName, plan.nThreads);
-      setState({ sttReady: true });
-    }
-    setState({ phaseDetail: `${plan.llm.label} belleğe alınıyor` });
-    await llm.loadLlm(plan, (pct) => setState({ phaseDetail: `${plan.llm.label} yükleniyor %${pct}` }));
-    setState({ llmReady: true, phaseDetail: 'Isınma turu' });
-    const facts = await db.relevantFacts('', 12);
-    await llm.warmup(systemPrompt({ userName: getState().settings.userName, facts, now: new Date() }));
-    setState({ phase: 'ready', phaseDetail: 'Çevrimiçi', tab: 'core' });
-    setupNotifications().catch(() => undefined);
-    greet();
+    status('loading', 'Ses tanıma modeli indiriliyor…');
+    await downloadModel(whisperId);
+    status('loading', 'Dil modeli indiriliyor…');
+    await downloadModel(llmId);
+    await loadModels();
   } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    setState({ phase: 'error', phaseDetail: `Yükleme hatası: ${msg}` });
+    status('needs_setup', `İndirme tamamlanamadı: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
 
-function greet() {
-  const h = new Date().getHours();
-  const part = h < 6 ? 'İyi geceler' : h < 12 ? 'Günaydın' : h < 18 ? 'İyi günler' : 'İyi akşamlar';
-  const name = getState().settings.userName;
-  const text = `${part}${name ? ` ${name}` : ''} efendim. Tüm sistemler çevrimdışı ve hazır.`;
-  pushMessage({ role: 'assistant', text, via: 'komut' });
-  if (getState().settings.voiceEnabled) tts.speak(text);
-}
-
-/** "Benim adım Ali" gibi cümlelerden kalıcı bilgi öğrenir */
-async function learnFromUtterance(text: string): Promise<void> {
-  const m = /(?:^|benim\s+)ad[ıi]m\s+([A-ZÇĞİÖŞÜ][a-zçğıöşü]+|[a-zçğıöşü]{2,})(?:\s|$|\.|,)/i.exec(text);
-  if (m && !/^(ne|nedir|neydi)$/i.test(m[1])) {
-    const name = trUpperFirst(m[1]);
-    await saveSettings({ userName: name });
-    await db.saveFact(`Kullanıcının adı ${name}`);
+export async function loadModels(): Promise<void> {
+  const s = getState();
+  const rec = s.recommendation!;
+  const { llmId, whisperId } = chosenIds();
+  const llmPath = installedPath(llmId);
+  const whisperPath = installedPath(whisperId);
+  if (!llmPath || !whisperPath) {
+    status('needs_setup', 'Model dosyaları eksik');
+    return;
   }
-}
+  const parsed = parseLlmId(llmId)!;
+  // Kullanıcı önerilenden farklı model seçtiyse o modelin bağlam ayarını kullan
+  const ctx = parsed.size === rec.llm.size ? rec.ctx : llmSpec(parsed.size).ctx;
+  const useGpu = parsed.quant === 'Q4_0' && rec.useGpu;
 
-/** Bir kullanıcı mesajını işler (sesli veya yazılı) */
-export async function handleUserText(text: string): Promise<void> {
-  const input = text.trim();
-  if (!input) return;
-  const turn = ++turnSeq;
-  tts.stopSpeaking();
-  await llm.stop();
+  status('loading', 'Ses tanıma çekirdeği yükleniyor…');
+  await stt.loadWhisper(whisperPath, rec.threads);
 
-  const voice = getState().settings.voiceEnabled;
-  pushMessage({ role: 'user', text: input });
-  await db.addMessage(conversationId, 'user', input);
-  learnFromUtterance(input).catch(() => undefined);
-
+  status('loading', `${llmVariant(parsed.size, parsed.quant).label} belleğe yükleniyor…`);
   const t0 = Date.now();
-  // 1) Hızlı yol: kural tabanlı komutlar
-  const intent = parseIntent(input);
-  if (intent) {
-    try {
-      const reply = await executeIntent(intent);
-      if (reply) {
-        pushMessage({ role: 'assistant', text: reply, via: 'komut', ms: Date.now() - t0 });
-        await db.addMessage(conversationId, 'assistant', reply);
-        if (voice) tts.speak(reply);
-      }
-    } catch (e) {
-      const msg = `İşlem başarısız oldu: ${e instanceof Error ? e.message : e}`;
-      pushMessage({ role: 'assistant', text: msg, via: 'komut' });
-    }
-    setState({ activity: voice && tts.isSpeaking() ? 'speaking' : 'idle' });
-    if (voice) tts.whenIdle().then(() => { if (turn === turnSeq) setState({ activity: 'idle' }); });
-    return;
+  const info = await llm.loadModel(
+    { modelPath: llmPath, ctx, threads: rec.threads, gpuLayers: useGpu ? rec.gpuLayers : 0 },
+    (p) => setState({ statusDetail: `Model yükleniyor… %${Math.round(p * 100)}` }),
+  );
+  setState({ llmStats: { tokensPerSec: 0, gpu: info.gpu, device: info.device, ctx, threads: rec.threads } });
+  status('idle', `Çevrimiçi · ${((Date.now() - t0) / 1000).toFixed(1)} sn'de yüklendi`);
+
+  if (!getState().messages.length) {
+    const hello = 'Tüm sistemler çevrimiçi. Size nasıl yardımcı olabilirim efendim?';
+    pushMessage({ role: 'assistant', text: hello });
+    if (getState().settings.autoSpeak) tts.speak(hello);
   }
+}
 
-  // 2) Yerel LLM
-  if (!llm.isLoaded()) {
-    pushMessage({ role: 'assistant', text: 'Dil modeli henüz yüklenmedi efendim. Kurulum sekmesinden modeli indirin.', via: 'komut' });
-    return;
+export async function selectModels(ids: { llmId?: string; whisperId?: string }): Promise<void> {
+  if (ids.llmId) {
+    await db.setSetting('llm_id', ids.llmId);
+    setState({ activeLlmId: ids.llmId });
   }
-  setState({ activity: 'thinking' });
-  const plan = currentPlan();
-  const [history, facts] = await Promise.all([
-    db.recentMessages(conversationId, 24),
-    db.relevantFacts(input, 12),
-  ]);
-  // Son kullanıcı mesajı zaten history'de: çıkar, buildMessages ekler
-  if (history.length && history[history.length - 1].role === 'user') history.pop();
+  if (ids.whisperId) {
+    await db.setSetting('whisper_id', ids.whisperId);
+    setState({ activeWhisperId: ids.whisperId });
+  }
+  const { llmId, whisperId } = chosenIds();
+  if (installedPath(llmId) && installedPath(whisperId)) {
+    await llm.releaseModel();
+    await loadModels();
+  } else {
+    status('needs_setup', 'Seçilen model henüz indirilmedi');
+  }
+}
 
-  const stats = getState().stats;
-  const messages = buildMessages({
-    userName: getState().settings.userName,
-    facts,
-    history,
-    userText: input,
-    now: new Date(),
-    nCtx: plan.nCtx,
-    reserveTokens: 384,
-    deviceLine: stats ? `pil %${Math.round(stats.batteryPercent)}${stats.charging ? ' (şarjda)' : ''}` : undefined,
-  });
+export async function updateSettings(patch: Partial<ReturnType<typeof getState>['settings']>): Promise<void> {
+  const settings = { ...getState().settings, ...patch };
+  setState({ settings });
+  await db.setSetting('ui_settings', JSON.stringify(settings));
+}
 
-  const msgId = pushMessage({ role: 'assistant', text: '', pending: true, via: 'llm' });
-  const sentences = new SentenceStream();
-  let spokenAny = false;
-  let lastUi = 0;
-  let inAction = false;
+function onAppStateChange(next: AppStateStatus) {
+  if (next === 'background') {
+    if (stt.isRecording()) void stt.cancelListening();
+    // Uzun süre arka planda kalırsa modeli bellekten çıkar (diğer uygulamalar için RAM bırak)
+    backgroundTimer = setTimeout(() => {
+      void llm.releaseModel();
+      setState({ statusDetail: 'Bellek boşaltıldı; ilk komutta yeniden yüklenecek' });
+    }, RELEASE_AFTER_BACKGROUND_MS);
+  } else if (next === 'active' && backgroundTimer) {
+    clearTimeout(backgroundTimer);
+    backgroundTimer = null;
+  }
+}
+
+async function ensureLoaded(): Promise<boolean> {
+  if (llm.isLoaded()) return true;
+  if (getState().status === 'needs_setup') return false;
+  await loadModels();
+  return llm.isLoaded();
+}
+
+// ---------------------------------------------------------------------------
+// Konuşma akışı
+
+async function runAction(intent: Intent, speakIt: boolean): Promise<boolean> {
+  const res = await executeIntent(intent);
+  if (!res) return false;
+  pushMessage({ role: 'assistant', text: res.reply, action: res.badge });
+  await db.addMessage('assistant', res.reply);
+  if (speakIt) {
+    status('speaking');
+    tts.speak(res.reply);
+  }
+  return true;
+}
+
+function maxTokensFor(fromVoice: boolean): number {
+  const thermal = getState().live?.thermalStatus ?? 0;
+  if (thermal >= 3) return 160; // cihaz ısınıyorsa yanıtı kısalt
+  return fromVoice ? 300 : 700;
+}
+
+export async function handleText(input: string, fromVoice = false): Promise<void> {
+  const text = input.trim();
+  if (!text) return;
+  if (busy) await stopAll();
+  busy = true;
+  const speakIt = getState().settings.autoSpeak;
 
   try {
-    const res = await llm.generate(
-      messages,
-      { maxTokens: 320, temperature: getState().settings.temperature },
-      (acc, piece) => {
-        if (turn !== turnSeq) return;
+    const intent = parseIntent(text);
+    if (intent.type === 'stop') {
+      tts.stopSpeaking();
+      status('idle');
+      return;
+    }
+
+    pushMessage({ role: 'user', text });
+    await db.addMessage('user', text);
+
+    if (intent.type !== 'chat') {
+      await runAction(intent, speakIt);
+      await tts.whenIdle();
+      return;
+    }
+
+    if (!(await ensureLoaded())) {
+      pushMessage({ role: 'system', text: 'Dil modeli kurulu değil. Modeller sekmesinden kurulum yapın.' });
+      return;
+    }
+
+    status('thinking', 'Düşünüyor…');
+    const s = getState();
+    const [memories, history] = await Promise.all([db.relevantMemories(text), db.recentMessages(24)]);
+    const live = s.live;
+    const deviceSummary = live
+      ? `pil %${live.batteryPercent}${live.charging ? ' (şarjda)' : ''}, boş RAM ${(live.availRamBytes / 1024 ** 3).toFixed(1)} GB`
+      : undefined;
+    const system = buildSystemPrompt({ now: new Date(), memories, deviceSummary });
+    // Son kullanıcı mesajı zaten veritabanında; geçmişten çıkar
+    const past: ChatMessage[] = history.slice(0, -1).map((m) => ({ role: m.role, content: m.content }));
+    const messages = trimHistory(system, past, text, s.llmStats?.ctx ?? 2048, maxTokensFor(fromVoice));
+
+    const streamer = new SentenceStreamer(28);
+    let lastFlush = 0;
+    let spokeAny = false;
+    const result = await llm.chat(messages, {
+      maxTokens: maxTokensFor(fromVoice),
+      useTools: true,
+      onText: (_delta, full) => {
         const now = Date.now();
-        if (now - lastUi > 60) {
-          lastUi = now;
-          updateMessage(msgId, { text: visiblePartial(acc) });
+        if (now - lastFlush > 60) {
+          setState({ streamingText: full });
+          lastFlush = now;
         }
-        // Eylem etiketi başladıysa konuşmaya gönderme
-        if (/<eylem|<eyl|<ey/i.test(acc)) inAction = true;
-        if (voice && !inAction) {
-          for (const s of sentences.push(piece)) {
-            if (!spokenAny) setState({ activity: 'speaking' });
-            spokenAny = true;
-            tts.speak(s);
+        if (speakIt) {
+          for (const sentence of streamer.push(_delta)) {
+            if (!spokeAny) status('speaking');
+            spokeAny = true;
+            tts.speak(sentence);
           }
         }
       },
-    );
-    if (turn !== turnSeq) return;
+    });
+    setState({ streamingText: '' });
 
-    const parsed = parseModelReply(res.text);
-    let finalText = parsed.text;
-    if (voice && !inAction) {
-      const rest = sentences.flush();
-      if (rest) tts.speak(rest);
-    } else if (voice && !spokenAny && finalText) {
-      tts.speak(finalText);
+    if (result.tokensPerSec > 0) {
+      setState((st) => ({ llmStats: st.llmStats ? { ...st.llmStats, tokensPerSec: result.tokensPerSec } : null }));
     }
-    if (parsed.intent) {
-      const actionReply = await executeIntent(parsed.intent);
-      if (actionReply && !finalText.includes(actionReply)) {
-        finalText = finalText ? `${finalText}\n${actionReply}` : actionReply;
-        if (voice) tts.speak(actionReply);
-      }
-    }
-    if (!finalText) finalText = '…';
-    updateMessage(msgId, { text: finalText, pending: false, ms: Date.now() - t0 });
-    setState({ tokensPerSec: Math.round(res.tokensPerSec * 10) / 10 });
-    await db.addMessage(conversationId, 'assistant', finalText);
-  } catch (e) {
-    updateMessage(msgId, { text: `Bir hata oluştu: ${e instanceof Error ? e.message : e}`, pending: false });
-  } finally {
-    if (turn === turnSeq) {
-      setState({ activity: tts.isSpeaking() ? 'speaking' : 'idle' });
-      tts.whenIdle().then(() => { if (turn === turnSeq) setState({ activity: 'idle' }); });
-    }
-  }
-}
 
-/** Mikrofon düğmesi: dinle → yazıya dök → işle (sohbet modunda döngü) */
-export async function voiceTurn(): Promise<void> {
-  const s = getState();
-  if (s.activity === 'listening') { stt.stopListening(); return; }
-  if (s.activity === 'transcribing') return;
-  if (!s.sttReady) { toast('Ses tanıma modeli hazır değil'); return; }
-  tts.stopSpeaking();
-  await llm.stop();
-  if (!(await stt.ensureMicPermission())) { toast('Mikrofon izni verilmedi'); return; }
+    // Model bir araç çağırdıysa uygula
+    let handledTool = false;
+    for (const call of result.toolCalls) {
+      const toolIntent = toolCallToIntent(call.name, call.arguments);
+      if (toolIntent && (await runAction(toolIntent, speakIt))) handledTool = true;
+    }
 
-  try {
-    const r = await stt.listen((p) => setState({ activity: p }));
-    setState({ activity: 'idle' });
-    if (r.empty) { toast('Ses algılanmadı'); return; }
-    await handleUserText(r.text);
-    if (getState().settings.continuous) {
+    if (result.text) {
+      pushMessage({ role: 'assistant', text: result.text });
+      await db.addMessage('assistant', result.text);
+      if (speakIt) for (const rest of streamer.flush()) tts.speak(rest);
+    } else if (!handledTool) {
+      const fallback = 'Bunu yanıtlayamadım, farklı şekilde sorar mısınız?';
+      pushMessage({ role: 'assistant', text: fallback });
+      if (speakIt) tts.speak(fallback);
+    }
+    if (speakIt) {
+      status('speaking');
       await tts.whenIdle();
-      if (getState().activity === 'idle' && RNAppState.currentState === 'active') void voiceTurn();
     }
   } catch (e) {
-    setState({ activity: 'idle' });
-    toast(e instanceof Error ? e.message : String(e));
+    pushMessage({ role: 'system', text: `Hata: ${e instanceof Error ? e.message : String(e)}` });
+  } finally {
+    busy = false;
+    setState({ streamingText: '' });
+    if (getState().status !== 'listening') status('idle');
+    if (fromVoice && getState().settings.handsFree && llm.isLoaded()) {
+      // Eller serbest mod: yanıt bitince tekrar dinle
+      void startListening();
+    }
   }
 }
 
-export function interrupt(): void {
-  turnSeq += 1;
-  stt.cancelListening();
-  tts.stopSpeaking();
-  llm.stop().catch(() => undefined);
-  setState({ activity: 'idle' });
+export async function startListening(): Promise<void> {
+  if (stt.isRecording()) return;
+  if (!stt.isWhisperLoaded()) {
+    pushMessage({ role: 'system', text: 'Ses tanıma modeli yüklü değil.' });
+    return;
+  }
+  if (!(await stt.ensureMicPermission())) {
+    pushMessage({ role: 'system', text: 'Mikrofon izni verilmedi.' });
+    return;
+  }
+  if (tts.isSpeaking()) tts.stopSpeaking(); // söz kesme
+  if (busy) await llm.stopGeneration();
+  status('listening', 'Dinliyorum…');
+  await stt.startListening(() => void finishListening());
 }
 
-export async function newSession(): Promise<void> {
-  interrupt();
-  conversationId = await db.newConversation();
-  setState({ messages: [] });
-  toast('Yeni oturum başlatıldı');
+export async function finishListening(): Promise<void> {
+  if (!stt.isRecording()) return;
+  status('transcribing', 'Ses çözümleniyor…');
+  try {
+    const text = await stt.stopAndTranscribe();
+    if (!text) {
+      status('idle', 'Konuşma algılanmadı');
+      return;
+    }
+    status('idle');
+    await handleText(text, true);
+  } catch (e) {
+    status('idle');
+    pushMessage({ role: 'system', text: `Ses tanıma hatası: ${e instanceof Error ? e.message : String(e)}` });
+  }
+}
+
+/** Mikrofon düğmesi: dinlemiyorsa başlat, dinliyorsa bitir. */
+export async function toggleListening(): Promise<void> {
+  if (stt.isRecording()) await finishListening();
+  else await startListening();
+}
+
+export async function stopAll(): Promise<void> {
+  tts.stopSpeaking();
+  await llm.stopGeneration().catch(() => {});
+  if (stt.isRecording()) await stt.cancelListening();
+  status('idle');
+}
+
+/** Canlı sistem göstergelerini belirtilen aralıkla günceller. Durdurma fonksiyonu döndürür. */
+export function startLiveStats(intervalMs = 1000): () => void {
+  const tick = () => {
+    try {
+      setState({ live: JarvisSystem.getLiveStats() });
+    } catch {}
+  };
+  tick();
+  const id = setInterval(tick, intervalMs);
+  return () => clearInterval(id);
 }
