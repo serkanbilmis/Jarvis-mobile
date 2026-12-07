@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- Saat uygulamasında alarm/zamanlayıcı kurmak için (normal izin, kullanıcı onayı gerekmez) -->
+  <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+  <queries>
+    <intent>
+      <action android:name="android.intent.action.MAIN" />
+      <category android:name="android.intent.category.LAUNCHER" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.SET_ALARM" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.SET_TIMER" />
+    </intent>
+  </queries>
+</manifest>
