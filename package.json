@@ -1,0 +1,54 @@
+{
+  "name": "jarvis-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "voice": "node scripts/fetch-voice.mjs",
+    "prebuild": "expo prebuild -p android --clean",
+    "apk": "node scripts/build-apk.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "doctor": "npx expo-doctor@latest",
+    "eas-build-post-install": "node scripts/fetch-voice.mjs",
+    "ios": "expo run:ios --device --configuration Release",
+    "ios:cloud": "eas build -p ios --profile preview",
+    "ios:testflight": "eas build -p ios --profile production --auto-submit"
+  },
+  "dependencies": {
+    "expo": "~57.0.0",
+    "expo-audio": "*",
+    "expo-build-properties": "*",
+    "expo-document-picker": "*",
+    "expo-file-system": "*",
+    "expo-modules-core": "*",
+    "expo-notifications": "*",
+    "expo-speech": "*",
+    "expo-splash-screen": "*",
+    "expo-sqlite": "*",
+    "expo-status-bar": "*",
+    "react": "*",
+    "react-native": "*",
+    "react-native-reanimated": "*",
+    "react-native-worklets": "*",
+    "react-native-safe-area-context": "*",
+    "react-native-svg": "*",
+    "llama.rn": "latest",
+    "whisper.rn": "latest",
+    "react-native-sherpa-onnx": "latest",
+    "@dr.pogodin/react-native-fs": "latest",
+    "@fugood/react-native-audio-pcm-stream": "latest"
+  },
+  "devDependencies": {
+    "@types/react": "*",
+    "tsx": "^4.19.0",
+    "typescript": "*"
+  },
+  "expo": {
+    "autolinking": {
+      "nativeModulesDir": "./modules"
+    }
+  }
+}

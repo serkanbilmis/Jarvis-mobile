@@ -1,0 +1,114 @@
+{
+  "expo": {
+    "name": "JARVIS",
+    "slug": "jarvis-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#02060D",
+    "newArchEnabled": true,
+    "splash": {
+      "backgroundColor": "#02060D",
+      "resizeMode": "contain"
+    },
+    "android": {
+      "package": "com.jarvis.mobile",
+      "versionCode": 1,
+      "edgeToEdgeEnabled": true,
+      "adaptiveIcon": {
+        "backgroundColor": "#02060D"
+      },
+      "permissions": [
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.SCHEDULE_EXACT_ALARM",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.VIBRATE",
+        "android.permission.WAKE_LOCK",
+        "com.android.alarm.permission.SET_ALARM",
+        "android.permission.INTERNET"
+      ],
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "minSdkVersion": 26,
+            "enableProguardInReleaseBuilds": true,
+            "extraProguardRules": "-keep class com.rnllama.** { *; }\n-keep class com.rnwhisper.** { *; }\n-keep class com.k2fsa.sherpa.onnx.** { *; }\n-keep class com.sherpaonnx.** { *; }\n-keep class expo.modules.jarvissystem.** { *; }"
+          },
+          "ios": {
+            "deploymentTarget": "16.0"
+          }
+        }
+      ],
+      [
+        "llama.rn",
+        {
+          "enableOpenCL": true
+        }
+      ],
+      "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "color": "#00E5FF"
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "JARVIS sesli komutlarınızı cihaz üzerinde işlemek için mikrofonu kullanır."
+        }
+      ],
+      "./plugins/withJarvisNative.js"
+    ],
+    "ios": {
+      "bundleIdentifier": "com.jarvis.mobile",
+      "buildNumber": "1",
+      "supportsTablet": false,
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "JARVIS sesli komutlarınızı cihaz üzerinde, internete göndermeden işler.",
+        "NSAlarmKitUsageDescription": "JARVIS, sesli komutla istediğiniz alarm ve zamanlayıcıları kurar.",
+        "ITSAppUsesNonExemptEncryption": false,
+        "LSApplicationQueriesSchemes": [
+          "whatsapp",
+          "instagram",
+          "youtube",
+          "spotify",
+          "tg",
+          "comgooglemaps",
+          "maps",
+          "googlegmail",
+          "message",
+          "sms",
+          "facetime",
+          "photos-redirect",
+          "calshow",
+          "music",
+          "mobilenotes",
+          "shortcuts",
+          "itms-apps",
+          "podcasts",
+          "twitter",
+          "snssdk1233",
+          "nflx",
+          "googlechrome",
+          "fb",
+          "x-safari-https"
+        ]
+      },
+      "entitlements": {
+        "com.apple.developer.kernel.increased-memory-limit": true,
+        "com.apple.developer.kernel.extended-virtual-addressing": true
+      }
+    }
+  }
+}

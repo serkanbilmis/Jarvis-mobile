@@ -1,0 +1,12 @@
+node_modules/
+.expo/
+android/
+ios/
+dist/
+*.apk
+*.aab
+assets/piper-tr/
+*.gguf
+*.bin
+*.tar.bz2
+app.paid.json

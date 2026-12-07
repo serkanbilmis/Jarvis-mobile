@@ -1,0 +1,63 @@
+# Ücretsiz iPhone kurulumu için İMZASIZ .ipa üretir (Mac gerekmez).
+# Çalıştırma: GitHub → Actions → "iOS IPA (ücretsiz kurulum)" → Run workflow
+# Çıktı: işlem sayfasının altındaki "Artifacts" bölümünde JARVIS-ios-imzasiz.zip
+# Sonra Windows'ta Sideloadly veya iloader/SideStore ile ücretsiz Apple ID'nizle imzalayıp kurun (README §3D).
+name: iOS IPA (ücretsiz kurulum)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  ipa:
+    runs-on: macos-26        # Xcode 26: AlarmKit (iOS 26) için gerekli
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Xcode sürümü
+        run: xcodebuild -version
+
+      - name: Bağımlılıklar
+        run: |
+          npm install
+          npx expo install --fix || true
+
+      - name: Birim testleri
+        run: npm test
+
+      - name: Türkçe Piper sesi
+        run: node scripts/fetch-voice.mjs || echo "Piper indirilemedi, sistem sesi kullanılacak"
+
+      - name: Ücretli Apple yetkilerini kaldır (ücretsiz imza bunları desteklemez)
+        run: node scripts/free-signing.mjs
+
+      - name: iOS projesini oluştur (CocoaPods dahil)
+        run: npx expo prebuild -p ios --clean
+
+      - name: İmzasız derle
+        run: |
+          cd ios
+          WS=$(ls -d *.xcworkspace | head -1)
+          SCHEME="${WS%.xcworkspace}"
+          xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -n 60
+          test ${PIPESTATUS[0]} -eq 0
+
+      - name: IPA paketle
+        run: |
+          APP=$(ls -d ios/build/Build/Products/Release-iphoneos/*.app | head -1)
+          rm -rf Payload && mkdir Payload && cp -R "$APP" Payload/
+          zip -qry JARVIS-imzasiz.ipa Payload
+          ls -lh JARVIS-imzasiz.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-ios-imzasiz
+          path: JARVIS-imzasiz.ipa
+          retention-days: 14
