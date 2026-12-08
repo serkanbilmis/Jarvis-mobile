@@ -5,6 +5,7 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { findWhisper, llmVariant, parseLlmId } from '../core/modelCatalog';
 import { getState, setState, type DownloadState } from '../state/store';
+import { errorText } from '../core/errors';
 
 const modelsDir = new Directory(Paths.document, 'models');
 
@@ -40,8 +41,9 @@ export function installedPath(id: string): string | null {
   const ref = resolveModel(id);
   if (!ref) return null;
   const f = modelFile(ref);
-  // Yarım indirmeyi elemek için beklenen boyutun %90'ından küçük dosyaları kabul etme
-  return f.exists && f.size > ref.approxBytes * 0.9 ? f.uri : null;
+  // Dosya yalnızca indirme tamamen bitince .part'tan son adına taşınır; bu yüzden var olması yeterli.
+  // Yine de bozuk/boş dosyaya karşı kaba bir alt sınır uygula.
+  return f.exists && f.size > ref.approxBytes * 0.5 ? f.uri : null;
 }
 
 export function scanInstalled(): Record<string, number> {
@@ -110,7 +112,7 @@ export async function downloadModel(id: string): Promise<string> {
     return finalFile.uri;
   } catch (e) {
     const paused = getState().downloads[id]?.status === 'paused';
-    if (!paused) patchDownload(id, { status: 'error', error: e instanceof Error ? e.message : String(e) });
+    if (!paused) patchDownload(id, { status: 'error', error: errorText(e) });
     throw e;
   } finally {
     tasks.delete(id);

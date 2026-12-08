@@ -10,6 +10,7 @@ import { base64ToBytes, bytesToInt16, concatInt16, encodeWav, levelFromInt16, Si
 import { cleanTranscript } from '../core/speechText';
 import { levelBus } from '../state/store';
 import { cacheFile } from './models';
+import { errorText } from '../core/errors';
 
 const SAMPLE_RATE = 16000;
 const MAX_RECORD_MS = 30_000;
@@ -76,7 +77,7 @@ export async function startListening(autoStop: () => void): Promise<void> {
   initStream();
   chunks = [];
   startedAt = Date.now();
-  detector = new SilenceDetector(0.32, 250, 1100);
+  detector = new SilenceDetector(0.25, 250, 1200);
   onAutoStop = autoStop;
   recording = true;
   LiveAudioStream.start();
@@ -94,16 +95,21 @@ export async function stopAndTranscribe(): Promise<string> {
   LiveAudioStream.stop();
   levelBus.emit(0, 'mic');
 
-  const heard = detector?.heardSpeech ?? true;
   const pcm = concatInt16(chunks);
   chunks = [];
-  if (!heard || pcm.length < SAMPLE_RATE * 0.4) return '';
+  if (pcm.length === 0) throw new Error('Mikrofondan ses verisi gelmedi (mikrofon başka bir uygulamada kullanılıyor olabilir).');
+  if (pcm.length < SAMPLE_RATE * 0.4) return '';
   if (!whisper) throw new Error('Ses tanıma modeli yüklenmedi');
 
   const file = cacheFile('jarvis-input.wav');
-  if (file.exists) file.delete();
-  file.create();
-  file.write(encodeWav(pcm, SAMPLE_RATE));
+  try {
+    if (file.exists) file.delete();
+    file.create({ overwrite: true });
+    // write() asenkrondur: whisper dosyayı okumadan önce yazmanın bitmesi beklenmeli
+    await file.write(encodeWav(pcm, SAMPLE_RATE));
+  } catch (e) {
+    throw new Error(`Ses dosyası yazılamadı: ${errorText(e)}`);
+  }
 
   const { promise } = whisper.transcribe(file.uri, {
     language: 'tr',
@@ -113,7 +119,12 @@ export async function stopAndTranscribe(): Promise<string> {
     // Kısa bir Türkçe bağlam istemi, noktalama ve özel isim doğruluğunu artırır
     prompt: 'Merhaba Jarvis. Saat 7’de alarm kur, WhatsApp’ı aç, not al.',
   });
-  const res = await promise;
+  let res: { result?: string };
+  try {
+    res = await promise;
+  } catch (e) {
+    throw new Error(`Whisper çözümleme hatası: ${errorText(e)}`);
+  }
   return cleanTranscript(res.result ?? '');
 }
 

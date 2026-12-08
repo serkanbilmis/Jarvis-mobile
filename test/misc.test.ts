@@ -142,3 +142,11 @@ test('whisper halüsinasyon temizliği', async () => {
   assert.equal(cleanTranscript("Saat 7'de alarm kur. İzlediğiniz için teşekkürler."), "Saat 7'de alarm kur.");
   assert.equal(cleanTranscript('...'), '');
 });
+
+test('hata metni [object Object] yerine anlamlı döner', async () => {
+  const { errorText } = await import('../src/core/errors');
+  assert.equal(errorText(new Error('x')), 'x');
+  assert.equal(errorText({ message: 'Dosya yok', code: 'E_IO' }), 'Dosya yok [E_IO]');
+  assert.equal(errorText({ foo: 1 }), '{"foo":1}');
+  assert.equal(errorText(null), 'bilinmeyen hata');
+});

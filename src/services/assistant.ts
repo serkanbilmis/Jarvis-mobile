@@ -16,6 +16,7 @@ import * as llm from './llm';
 import { downloadModel, installedPath, scanInstalled } from './models';
 import * as stt from './stt';
 import * as tts from './tts';
+import { errorText } from '../core/errors';
 
 const KEEP_AWAKE_TAG = 'jarvis-active';
 const RELEASE_AFTER_BACKGROUND_MS = 10 * 60_000;
@@ -80,7 +81,7 @@ export async function boot(): Promise<void> {
     }
     RNAppState.addEventListener('change', onAppStateChange);
   } catch (e) {
-    status('error', `Başlatma hatası: ${e instanceof Error ? e.message : String(e)}`);
+    status('error', `Başlatma hatası: ${errorText(e)}`);
   }
 }
 
@@ -94,7 +95,7 @@ export async function installModels(): Promise<void> {
     await downloadModel(llmId);
     await loadModels();
   } catch (e) {
-    status('needs_setup', `İndirme tamamlanamadı: ${e instanceof Error ? e.message : String(e)}`);
+    status('needs_setup', `İndirme tamamlanamadı: ${errorText(e)}`);
   }
 }
 
@@ -287,7 +288,7 @@ export async function handleText(input: string, fromVoice = false): Promise<void
       await tts.whenIdle();
     }
   } catch (e) {
-    pushMessage({ role: 'system', text: `Hata: ${e instanceof Error ? e.message : String(e)}` });
+    pushMessage({ role: 'system', text: `Hata: ${errorText(e)}` });
   } finally {
     busy = false;
     setState({ streamingText: '' });
@@ -328,7 +329,7 @@ export async function finishListening(): Promise<void> {
     await handleText(text, true);
   } catch (e) {
     status('idle');
-    pushMessage({ role: 'system', text: `Ses tanıma hatası: ${e instanceof Error ? e.message : String(e)}` });
+    pushMessage({ role: 'system', text: `Ses tanıma hatası: ${errorText(e)}` });
   }
 }
 

@@ -62,8 +62,8 @@ async function synth(text: string, gen: number): Promise<Clip | null> {
   clipCounter = (clipCounter + 1) % 8;
   const file = cacheFile(`jarvis-tts-${clipCounter}.wav`);
   if (file.exists) file.delete();
-  file.create();
-  file.write(wav);
+  file.create({ overwrite: true });
+  await file.write(wav); // oynatmadan önce yazma bitmeli
   return {
     uri: file.uri,
     env: envelope(samples, audio.sampleRate, 30),
